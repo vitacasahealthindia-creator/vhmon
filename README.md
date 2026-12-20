@@ -2,6 +2,14 @@
 
 See `BRIEF.md` for the v1 scope.
 
+## Layout
+| Folder | What |
+|---|---|
+| `server/` | Node signaling server + `/api/*`, serves `web/` |
+| `web/` | Viewer PWA (`/`) and the browser test camera (`/camera.html`) |
+| `android/` | **vhmon**, the Android camera app (Kotlin). See [`android/README.md`](android/README.md) |
+| `docs/` | Deploy steps, network test checklist |
+
 ## Run
 ```
 cd server && npm install && npm start      # http://localhost:8080
@@ -43,6 +51,9 @@ WebSocket `/ws?role=camera|viewer&cameraId=…&token=…`
 - viewer → server: `{type:'signal', data:{sdp}|{candidate}}`
 - server → camera: `{type:'viewer-joined'|'viewer-left', viewerId}`, `{type:'signal', from, data}`
 - camera → server: `{type:'signal', to, data}`
+- camera → server: `{type:'status', info}` about once a minute and when a viewer joins (phone health:
+  `tempC, maxTempC, battery, charging, pssMb, maxPssMb, availMb, thermal, uptimeMin, wsDrops, peerFails, device`)
+- server → viewer: `{type:'camera-info', info}` (the camera's latest `status`)
 - The viewer always makes the offer (video recvonly, audio sendrecv). The camera answers and adds its tracks.
 - Close codes: 4401 unauthorized, 4409 camera opened on another device.
 
@@ -66,4 +77,4 @@ Pair → live 640x480 video → talk-back audio reaches the camera → record 3 
 camera drops and comes back → viewer goes Offline then Live again.
 
 ## Not in Phase 1
-Accounts (an owner token in localStorage stands in), QR code, vhmon (Android app).
+Accounts (an owner token in localStorage stands in), QR code.

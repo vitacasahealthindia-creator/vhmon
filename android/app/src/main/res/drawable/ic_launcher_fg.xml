@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Simple camera mark with a green "live" dot. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp" android:height="108dp"
+    android:viewportWidth="108" android:viewportHeight="108">
+    <path android:fillColor="#E8EEF4"
+        android:pathData="M34,40h28a4,4 0,0 1,4 4v20a4,4 0,0 1,-4 4h-28a4,4 0,0 1,-4 -4v-20a4,4 0,0 1,4 -4zM68,49l10,-6v22l-10,-6z" />
+    <path android:fillColor="#4CC38A" android:pathData="M42,54m-5,0a5,5 0,1 1,10 0a5,5 0,1 1,-10 0" />
+</vector>

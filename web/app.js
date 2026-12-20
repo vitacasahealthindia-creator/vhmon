@@ -66,7 +66,7 @@ function closeLive() {
   stopRecording();
   stopTalk();
   pc?.close(); pc = null;
-  $('netStats').textContent = '';
+  $('netStats').textContent = ''; $('camInfo').textContent = '';
   ws?.close(); ws = null;
   $('video').srcObject = null;
   $('liveView').hidden = true; $('listView').hidden = false; $('addBtn').hidden = false;
@@ -82,6 +82,8 @@ function connectWs() {
     if (msg.type === 'hello' || msg.type === 'camera-status') {
       wsRetry = 0;
       if (msg.online) startPeer(); else { teardownPeer(); setState('Camera offline', 'bad'); }
+    } else if (msg.type === 'camera-info') {
+      showCamInfo(msg.info);
     } else if (msg.type === 'signal' && pc) {
       const d = msg.data;
       if (d.sdp) await pc.setRemoteDescription(d.sdp);
@@ -123,6 +125,15 @@ async function startPeer() {
   watchStats(p);
   await p.setLocalDescription(await p.createOffer());
   ws.send(JSON.stringify({ type: 'signal', data: { sdp: p.localDescription } }));
+}
+
+// Phone health sent by vhmon about once a minute (heat, memory, drops) for the overnight test.
+function showCamInfo(i) {
+  if (!i || typeof i.tempC !== 'number') return;
+  const up = `${Math.floor(i.uptimeMin / 60)}h${String(i.uptimeMin % 60).padStart(2, '0')}m`;
+  const hot = i.tempC >= 42 || i.thermal >= 3 ? ' 🔥' : '';
+  $('camInfo').textContent = `Phone: ${i.tempC.toFixed(1)}°C${hot} (max ${i.maxTempC.toFixed(1)}) · 🔋${i.battery}%${i.charging ? '⚡' : ''} · `
+    + `app ${i.pssMb} MB · up ${up} · drops ${i.wsDrops} · ${i.device || ''}`;
 }
 
 // Connection stats for network testing: direct vs relay (TURN), bitrate, data used.
