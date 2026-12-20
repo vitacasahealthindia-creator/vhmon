@@ -1,4 +1,4 @@
-# Old-phone monitor — Phase 1 (streaming core)
+# vhmon: old-phone baby & patient monitor
 
 See `BRIEF.md` for the v1 scope.
 
@@ -12,7 +12,9 @@ See `BRIEF.md` for the v1 scope.
 
 ## Run
 ```
-cd server && npm install && npm start      # http://localhost:8080
+supabase start                              # local Supabase (Docker); applies supabase/migrations
+cp .env.example .env                        # fill SUPABASE_* from `supabase status -o env`
+cd server && npm install && npm run dev     # http://localhost:8080
 ```
 - Viewer web app: `http://localhost:8080/`
 - Test camera (stands in for vhmon, the Android app): `http://localhost:8080/camera.html`
@@ -32,7 +34,9 @@ Set these on the host (Render dashboard) or in a local `.env` (git-ignored; see 
 | `CF_TURN_API_TOKEN` | Cloudflare TURN API token (server-side only) |
 | `TURN_TTL_SEC` | lifetime of issued TURN credentials, default 86400 |
 | `STUN_URLS` | fallback STUN when TURN is off, default Google STUN |
-| `DATA_FILE` | JSON store path (step 5 moves to Supabase) |
+| `SUPABASE_URL` | Supabase project URL |
+| `SUPABASE_PUBLISHABLE_KEY` | Supabase publishable key (given to browsers; RLS blocks it from our tables) |
+| `SUPABASE_SECRET_KEY` | Supabase secret key (**server only**, bypasses RLS) |
 
 Without the Cloudflare vars the server hands out STUN only. That works on the same network and on many
 home broadbands, but often fails between mobile networks (CGNAT).
@@ -42,11 +46,32 @@ home broadbands, but often fails between mobile networks (CGNAT).
   `/ws`. Deploy steps: [`docs/DEPLOY.md`](docs/DEPLOY.md).
 - **Cloudflare TURN**: `/api/ice` calls Cloudflare's `generate-ice-servers` with `CF_TURN_KEY_ID` /
   `CF_TURN_API_TOKEN` and returns short-lived ICE servers (cached ~2.4 h, port-53 URLs removed).
-- **Supabase** later for accounts (step 5), **FCM** later for waking vhmon and alerts.
+- **Supabase** for accounts and cameras (Auth + Postgres). **FCM** later for waking vhmon and alerts.
 - Real-network test: [`docs/NETWORK-TEST.md`](docs/NETWORK-TEST.md).
 
+## Accounts and camera URLs
+Users sign up in the web app (Supabase Auth: email + password or Google) and pick a **handle**. Each
+camera lives at `/<handle>/<slug>` and has a **persona** (who it watches: baby, patient, elder, pet, other).
+Only the server touches Postgres (`server/db.js`). The schema is in `supabase/migrations/`.
+
+API (browser sends `Authorization: Bearer <Supabase access token>`):
+| Call | Does |
+|---|---|
+| `GET /api/config` | Supabase URL + publishable key + personas (public) |
+| `GET /api/me` · `PUT /api/me/handle {handle}` | account; handle is set once |
+| `GET /api/cameras` · `POST /api/cameras {name, slug?, persona:{type,name}}` | list / add (returns a `pairCode`) |
+| `GET /api/cameras/by-path/:handle/:slug` · `GET/PATCH/DELETE /api/cameras/:id` | one camera |
+| `POST /api/cameras/:id/pair-code` | new code to pair or re-pair a phone |
+
+## Pairing (the phone)
+`POST /api/pair {code, fullControl?}` → `{cameraId, name, persona, settings, fullControl, deviceToken}`.
+Codes: 6 digits, 10 min, single use, stored in Postgres. Re-pairing revokes the old phone (its socket is
+closed with 4401).
+
 ## Signaling protocol (vhmon must speak this)
-WebSocket `/ws?role=camera|viewer&cameraId=…&token=…`
+- Camera: WebSocket `/ws?role=camera&cameraId=…&token=<deviceToken>`
+- Viewer: WebSocket `/ws?role=viewer&cameraId=…`, then the first message must be
+  `{type:'auth', token:<Supabase access token>}` (kept out of URLs and logs). Only the camera's owner gets in.
 - server → viewer: `{type:'hello', viewerId, online}`, `{type:'camera-status', online}`, `{type:'signal', data}`
 - viewer → server: `{type:'signal', data:{sdp}|{candidate}}`
 - server → camera: `{type:'viewer-joined'|'viewer-left', viewerId}`, `{type:'signal', from, data}`
@@ -55,22 +80,19 @@ WebSocket `/ws?role=camera|viewer&cameraId=…&token=…`
   `tempC, maxTempC, battery, charging, pssMb, maxPssMb, availMb, thermal, uptimeMin, wsDrops, peerFails, device`)
 - server → viewer: `{type:'camera-info', info}` (the camera's latest `status`)
 - The viewer always makes the offer (video recvonly, audio sendrecv). The camera answers and adds its tracks.
-- Close codes: 4401 unauthorized, 4409 camera opened on another device.
+- Close codes: 4401 unauthorized (or the phone was re-paired / camera deleted), 4404 camera deleted (viewer),
+  4409 camera opened on another device.
 
 ## Health checks
 - `GET /healthz` → `ok`: process is up (Render's health check).
-- `GET /healthz/full` → JSON `{status, turn, uptimeSec, camerasOnline, viewersOnline, commit}`.
-  `200` when TURN works (`ok`) or isn't configured (`degraded`), `503` when TURN is configured but
-  failing. Point an uptime monitor here. It reuses cached credentials, so polling doesn't hit Cloudflare.
+- `GET /healthz/full` → JSON `{status, turn, database, uptimeSec, camerasOnline, viewersOnline, commit}`.
+  `200` when TURN and the database work (`ok`) or one isn't configured (`degraded`), `503` when either
+  is configured but failing. Point an uptime monitor here. It reuses cached credentials, so polling doesn't hit Cloudflare.
 
 ## ICE servers
-`GET /api/ice?cameraId=…` with header `x-token: <ownerToken or deviceToken>` → `{iceServers, relay}`.
-Unauthenticated calls get 401, so strangers can't use our TURN bandwidth. Fetch it fresh for every
-new peer connection.
-
-## Pairing
-`POST /api/cameras {name}` → `{cameraId, ownerToken, pairCode}` (code: 6 digits, 10 min, single use)
-`POST /api/pair {code}` → `{cameraId, name, deviceToken}`. Re-pairing revokes the old phone.
+`GET /api/ice?cameraId=…` with either `x-token: <deviceToken>` (phone) or `Authorization: Bearer <access
+token>` (owner) → `{iceServers, relay}`. Anyone else gets 401, so strangers can't use our TURN bandwidth.
+Fetch it fresh for every new peer connection.
 
 ## Tested (headless Chrome, fake camera)
 Pair → live 640x480 video → talk-back audio reaches the camera → record 3 s and download .webm →

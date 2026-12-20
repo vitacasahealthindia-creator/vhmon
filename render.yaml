@@ -11,8 +11,7 @@ services:
     startCommand: node server/server.js
     healthCheckPath: /healthz
     autoDeploy: true
-    # Redeploy only when the server or web app changes. Every deploy restarts the server, which
-    # clears pairing codes and cameras until accounts move to Supabase (step 5).
+    # Redeploy only when the server or web app changes (a deploy briefly drops live connections).
     buildFilter:
       paths:
         - server/**
@@ -24,4 +23,10 @@ services:
       - key: CF_TURN_KEY_ID
         sync: false
       - key: CF_TURN_API_TOKEN
+        sync: false
+      - key: SUPABASE_URL
+        sync: false
+      - key: SUPABASE_PUBLISHABLE_KEY
+        sync: false
+      - key: SUPABASE_SECRET_KEY
         sync: false

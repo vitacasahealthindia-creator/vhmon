@@ -1,53 +1,198 @@
-// Viewer web app: camera list, pairing, live view, talk-back, local recording.
+// vhmon web app: sign-in, cameras per account (/<handle>/<slug>), personas, live view, talk-back, local recording.
 const $ = (id) => document.getElementById(id);
-const store = {
-  list: () => JSON.parse(localStorage.getItem('cameras') || '[]'),
-  save: (l) => localStorage.setItem('cameras', JSON.stringify(l)),
-};
+const show = (id) => { for (const v of ['loading', 'authView', 'handleView', 'listView', 'liveView', 'notFoundView']) $(v).hidden = v !== id; };
 const wsUrl = (q) => `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?${new URLSearchParams(q)}`;
+document.querySelectorAll('.origin').forEach((e) => { e.textContent = location.host; });
 
-if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js');
+
+let sb, config, me = null;
+
+// ---------- API ----------
+async function token() { return (await sb.auth.getSession()).data.session?.access_token; }
+async function api(path, { method = 'GET', body } = {}) {
+  const r = await fetch(path, {
+    method,
+    headers: { authorization: `Bearer ${await token()}`, ...(body ? { 'content-type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  if (r.status === 401) { await sb.auth.signOut(); throw new Error('Please sign in again.'); }
+  const j = r.status === 204 ? {} : await r.json().catch(() => ({}));
+  if (!r.ok) throw Object.assign(new Error(j.error || `Error ${r.status}`), { status: r.status });
+  return j;
+}
+
+// ---------- Boot + routing ----------
+async function boot() {
+  config = await fetch('/api/config').then((r) => (r.ok ? r.json() : null)).catch(() => null);
+  if (!config) { $('loading').textContent = 'The server is not set up for accounts yet.'; return; }
+  sb = supabase.createClient(config.supabaseUrl, config.supabaseKey);
+  $('personaType').replaceChildren(...Object.entries(config.personas).map(([k, p]) => new Option(`${p.icon} ${p.label}`, k)));
+  sb.auth.onAuthStateChange((event) => { if (event === 'SIGNED_IN' || event === 'SIGNED_OUT') route(); });
+  window.addEventListener('popstate', route);
+  await route();
+}
+
+function go(path) { if (location.pathname !== path) history.pushState(null, '', path); route(); }
+document.addEventListener('click', (e) => {
+  const a = e.target.closest('a[href^="/"]');
+  if (a && !e.metaKey && !e.ctrlKey) { e.preventDefault(); go(a.getAttribute('href')); }
+});
+
+let routing = Promise.resolve();
+function route() { routing = routing.then(doRoute, doRoute); return routing; }
+async function doRoute() {
+  closeLive();
+  const session = (await sb.auth.getSession()).data.session;
+  if (!session) { me = null; $('acct').hidden = true; return show('authView'); }
+  try { me = await api('/api/me'); } catch { return show('authView'); }
+  $('acct').hidden = false; $('acctHandle').textContent = me.handle ? `@${me.handle}` : me.email;
+  if (!me.handle) return show('handleView');
+  document.querySelectorAll('.myHandle').forEach((e) => { e.textContent = me.handle; });
+  const m = location.pathname.match(/^\/([^/]+)\/([^/]+)\/?$/);
+  if (m) {
+    try { openLive(await api(`/api/cameras/by-path/${encodeURIComponent(m[1])}/${encodeURIComponent(m[2])}`)); }
+    catch { show('notFoundView'); }
+    return;
+  }
+  if (location.pathname !== '/') history.replaceState(null, '', '/');
+  show('listView');
+  renderList();
+}
+
+// ---------- Sign in / sign up ----------
+let signingUp = false;
+function setAuthMode(up) {
+  signingUp = up;
+  $('authTitle').textContent = up ? 'Create your account' : 'Sign in';
+  $('authBtn').textContent = up ? 'Create account' : 'Sign in';
+  $('password').autocomplete = up ? 'new-password' : 'current-password';
+  $('authToggle').textContent = up ? 'Have an account? Sign in' : 'New here? Create an account';
+  $('authMsg').textContent = '';
+}
+$('authToggle').onclick = (e) => { e.preventDefault(); setAuthMode(!signingUp); };
+$('authForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const email = $('email').value.trim(), password = $('password').value;
+  $('authBtn').disabled = true; $('authMsg').textContent = '';
+  try {
+    const { data, error } = signingUp
+      ? await sb.auth.signUp({ email, password, options: { emailRedirectTo: location.origin + '/' } })
+      : await sb.auth.signInWithPassword({ email, password });
+    if (error) throw error;
+    if (signingUp && !data.session) $('authMsg').textContent = 'Check your email and tap the link to confirm, then sign in.';
+  } catch (err) { $('authMsg').textContent = err.message; }
+  $('authBtn').disabled = false;
+};
+$('googleBtn').onclick = async () => {
+  const { error } = await sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.href } });
+  if (error) $('authMsg').textContent = error.message;
+};
+$('signOutBtn').onclick = async () => { await sb.auth.signOut(); go('/'); };
+
+$('handle').oninput = () => { $('handlePreview').textContent = $('handle').value.toLowerCase() || 'your-handle'; };
+$('handleForm').onsubmit = async (e) => {
+  e.preventDefault();
+  try { await api('/api/me/handle', { method: 'PUT', body: { handle: $('handle').value.toLowerCase().trim() } }); route(); }
+  catch (err) { $('handleMsg').textContent = err.message; }
+};
 
 // ---------- Camera list ----------
-function renderList() {
-  const cams = store.list();
+async function renderList() {
+  let cams;
+  try { cams = await api('/api/cameras'); } catch (err) { $('emptyMsg').textContent = err.message; return; }
   $('emptyMsg').hidden = cams.length > 0;
   $('camList').replaceChildren(...cams.map((c) => {
     const li = document.createElement('li');
-    li.innerHTML = '<div><b></b><span>checking…</span></div>';
+    li.innerHTML = '<span class="persona"></span><div class="grow"><b></b><small></small><span class="status"></span></div><a class="btn">Watch</a>';
+    li.querySelector('.persona').textContent = c.persona.icon;
     li.querySelector('b').textContent = c.name;
-    const status = li.querySelector('span');
-    const btn = document.createElement('button');
-    btn.textContent = 'Watch';
-    btn.onclick = () => openLive(c);
-    li.append(btn);
-    fetch(`/api/cameras/${c.cameraId}`, { headers: { 'x-owner-token': c.ownerToken } })
-      .then((r) => (r.ok ? r.json() : null))
-      .then((s) => { status.textContent = !s ? 'not found' : !s.paired ? 'not paired yet' : s.online ? '● online' : 'offline'; });
+    li.querySelector('small').textContent = [c.persona.name, c.url].filter(Boolean).join(' · ');
+    const st = li.querySelector('.status');
+    st.textContent = !c.paired ? 'not paired yet' : c.online ? '● online' : 'offline';
+    st.classList.toggle('ok-text', c.online);
+    li.querySelector('a').href = c.url;
     return li;
   }));
 }
 
-// ---------- Add camera / pairing ----------
-let pairPoll;
-$('addBtn').onclick = () => { $('addForm').hidden = false; $('codeBox').hidden = true; $('camName').value = ''; $('addDlg').showModal(); };
-$('createBtn').onclick = async (e) => {
-  if (!$('camName').value.trim()) return;
+// Keep online/offline fresh while the list is on screen.
+setInterval(() => { if (!$('listView').hidden && !document.hidden && !$('camDlg').open) renderList(); }, 15000);
+
+// ---------- Add / edit camera + pairing ----------
+let pairPoll, editing = null, slugTouched = false;
+const slugify = (s) => s.toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40);
+
+function openCamDialog(cam = null) {
+  editing = cam; slugTouched = !!cam;
+  $('camDlgTitle').textContent = cam ? 'Edit camera' : 'Add a camera';
+  $('camSaveBtn').textContent = cam ? 'Save' : 'Get code';
+  $('personaType').value = cam?.persona.type || 'baby';
+  $('personaName').value = cam?.persona.name || '';
+  $('camName').value = cam?.name || '';
+  $('camSlug').value = cam?.slug || '';
+  $('camMsg').textContent = '';
+  $('camForm').hidden = false; $('codeBox').hidden = true;
+  $('camDlg').showModal();
+}
+$('addBtn').onclick = () => openCamDialog();
+$('camName').oninput = () => { if (!slugTouched) $('camSlug').value = slugify($('camName').value); };
+$('camSlug').oninput = () => { slugTouched = true; };
+
+$('camSaveBtn').onclick = async (e) => {
+  if (!$('camForm').checkValidity()) return; // let the browser show what's missing
   e.preventDefault();
-  const r = await fetch('/api/cameras', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ name: $('camName').value.trim() }) });
-  const cam = await r.json();
-  store.save([...store.list(), { cameraId: cam.cameraId, name: cam.name, ownerToken: cam.ownerToken }]);
-  $('addForm').hidden = true; $('codeBox').hidden = false;
-  $('pairCode').textContent = cam.pairCode;
-  $('pairStatus').textContent = 'Waiting for the phone… the code works for 10 minutes.';
-  clearInterval(pairPoll);
-  pairPoll = setInterval(async () => {
-    const s = await fetch(`/api/cameras/${cam.cameraId}`, { headers: { 'x-owner-token': cam.ownerToken } }).then((x) => x.json());
-    if (s.paired) { clearInterval(pairPoll); $('pairStatus').textContent = '✓ Paired! You can watch it now.'; renderList(); }
-  }, 3000);
-  renderList();
+  const body = {
+    name: $('camName').value.trim(),
+    slug: $('camSlug').value.trim() || undefined,
+    persona: { type: $('personaType').value, name: $('personaName').value.trim() },
+  };
+  $('camSaveBtn').disabled = true;
+  try {
+    if (editing) {
+      const cam = await api(`/api/cameras/${editing.cameraId}`, { method: 'PATCH', body });
+      $('camDlg').close();
+      if (cam.url !== location.pathname) history.replaceState(null, '', cam.url);
+      route();
+    } else {
+      const cam = await api('/api/cameras', { method: 'POST', body });
+      showPairCode(cam.cameraId, cam.pairCode);
+      renderList();
+    }
+  } catch (err) { $('camMsg').textContent = err.message; }
+  $('camSaveBtn').disabled = false;
 };
-$('doneBtn').onclick = () => { clearInterval(pairPoll); $('addDlg').close(); };
+
+function showPairCode(cameraId, code) {
+  $('camForm').hidden = true; $('codeBox').hidden = false;
+  $('pairCode').textContent = code;
+  $('pairStatus').textContent = 'Waiting for the phone… the code works for 10 minutes.';
+  if (!$('camDlg').open) $('camDlg').showModal();
+  clearInterval(pairPoll);
+  const since = Date.now();
+  pairPoll = setInterval(async () => {
+    if (Date.now() - since > 10 * 60 * 1000) { clearInterval(pairPoll); $('pairStatus').textContent = 'The code expired. Close and get a new one.'; return; }
+    const s = await api(`/api/cameras/${cameraId}`).catch(() => null);
+    if (s?.paired && new Date(s.pairedAt).getTime() > since - 5000) {
+      clearInterval(pairPoll);
+      $('pairStatus').textContent = `✓ Paired${s.fullControl ? ' with full control' : ''}! You can watch it now.`;
+      if (current?.cameraId !== cameraId) renderList();
+    }
+  }, 3000);
+}
+$('doneBtn').onclick = () => { clearInterval(pairPoll); $('camDlg').close(); };
+$('camDlg').onclose = () => clearInterval(pairPoll);
+
+$('editBtn').onclick = () => current && openCamDialog(current);
+$('repairBtn').onclick = async () => {
+  if (!current) return;
+  try { const r = await api(`/api/cameras/${current.cameraId}/pair-code`, { method: 'POST' }); showPairCode(current.cameraId, r.pairCode); }
+  catch (err) { alert(err.message); }
+};
+$('deleteBtn').onclick = async () => {
+  if (!current || !confirm(`Delete "${current.name}"? The phone will be unpaired.`)) return;
+  try { await api(`/api/cameras/${current.cameraId}`, { method: 'DELETE' }); go('/'); } catch (err) { alert(err.message); }
+};
 
 // ---------- Live view ----------
 let ws, pc, current, micTrack, audioSender, wsRetry = 0, closing = false;
@@ -55,13 +200,17 @@ let ws, pc, current, micTrack, audioSender, wsRetry = 0, closing = false;
 function setState(text, cls = '') { $('liveState').textContent = text; $('liveState').className = `pill ${cls}`; }
 
 function openLive(cam) {
-  current = cam; closing = false;
-  $('listView').hidden = true; $('addBtn').hidden = true; $('liveView').hidden = false;
-  $('liveName').textContent = cam.name;
+  current = cam; closing = false; wsRetry = 0;
+  show('liveView');
+  $('liveName').textContent = `${cam.persona.icon} ${cam.name}`;
+  document.title = `${cam.name} · vhmon`;
+  $('manageInfo').textContent = `Link: ${location.host}${cam.url} · ${cam.paired ? `paired ${new Date(cam.pairedAt).toLocaleDateString()}` : 'not paired yet'}`
+    + ` · remote control ${cam.fullControl ? 'allowed' : 'not allowed'} on the phone`;
   connectWs();
 }
 
 function closeLive() {
+  if (!current) return;
   closing = true;
   stopRecording();
   stopTalk();
@@ -69,19 +218,21 @@ function closeLive() {
   $('netStats').textContent = ''; $('camInfo').textContent = '';
   ws?.close(); ws = null;
   $('video').srcObject = null;
-  $('liveView').hidden = true; $('listView').hidden = false; $('addBtn').hidden = false;
-  renderList();
+  current = null;
+  document.title = 'vhmon';
 }
-$('backBtn').onclick = closeLive;
 
 function connectWs() {
+  if (!current) return;
   setState('Connecting…');
-  ws = new WebSocket(wsUrl({ role: 'viewer', cameraId: current.cameraId, token: current.ownerToken }));
-  ws.onmessage = async (ev) => {
+  const sock = (ws = new WebSocket(wsUrl({ role: 'viewer', cameraId: current.cameraId })));
+  sock.onopen = async () => sock.send(JSON.stringify({ type: 'auth', token: await token() }));
+  sock.onmessage = async (ev) => {
+    if (ws !== sock) return;
     const msg = JSON.parse(ev.data);
     if (msg.type === 'hello' || msg.type === 'camera-status') {
       wsRetry = 0;
-      if (msg.online) startPeer(); else { teardownPeer(); setState('Camera offline', 'bad'); }
+      if (msg.online) startPeer(); else { teardownPeer(); setState(current.paired ? 'Camera offline' : 'Not paired yet', 'bad'); }
     } else if (msg.type === 'camera-info') {
       showCamInfo(msg.info);
     } else if (msg.type === 'signal' && pc) {
@@ -90,12 +241,12 @@ function connectWs() {
       else if (d.candidate) await pc.addIceCandidate(d.candidate).catch(() => {});
     }
   };
-  ws.onclose = (ev) => {
-    if (closing) return;
-    if (ev.code === 4401) return setState('Not allowed', 'bad');
+  sock.onclose = (ev) => {
+    if (closing || ws !== sock) return;
+    if (ev.code === 4401 || ev.code === 4404) { teardownPeer(); return setState(ev.code === 4404 ? 'Camera deleted' : 'Not allowed', 'bad'); }
     teardownPeer();
     setState('Reconnecting…');
-    setTimeout(connectWs, Math.min(1000 * 2 ** wsRetry++, 15000));
+    setTimeout(() => ws === sock && connectWs(), Math.min(1000 * 2 ** wsRetry++, 15000));
   };
 }
 
@@ -108,7 +259,7 @@ function teardownPeer() {
 
 async function startPeer() {
   teardownPeer();
-  const { iceServers } = await fetch(`/api/ice?cameraId=${current.cameraId}`, { headers: { 'x-token': current.ownerToken } }).then((r) => r.json());
+  const { iceServers } = await api(`/api/ice?cameraId=${current.cameraId}`);
   const p = (pc = new RTCPeerConnection({ iceServers }));
   p.addTransceiver('video', { direction: 'recvonly' });
   audioSender = p.addTransceiver('audio', { direction: 'sendrecv' }).sender; // talk-back goes here via replaceTrack
@@ -228,4 +379,4 @@ function saveRecording() {
 $('recBtn').onclick = () => (rec ? stopRecording() : startRecording());
 window.addEventListener('beforeunload', (e) => { if (rec) { e.preventDefault(); e.returnValue = ''; } });
 
-renderList();
+boot();

@@ -1,6 +1,6 @@
 {
-  "name": "Monitor",
-  "short_name": "Monitor",
+  "name": "vhmon",
+  "short_name": "vhmon",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#0f1720",

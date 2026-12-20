@@ -28,3 +28,22 @@ dialog::backdrop { background:#000a; }
 .controls { display:flex; gap:.5rem; margin:.75rem 0; } .controls button { flex:1; }
 .preview { width:100%; max-height:50vh; background:#000; border-radius:.8rem; }
 .mono { font-family: ui-monospace, Menlo, monospace; }
+/* accounts + camera pages */
+a { color: var(--accent); }
+header h1 a { color: var(--fg); text-decoration: none; }
+#acct { display:flex; align-items:center; gap:.5rem; }
+.small-btn { min-height:36px; padding:.35rem .7rem; font-size:.85rem; }
+.card { background:var(--card); border-radius:1rem; padding:1.25rem; }
+.narrow { max-width:420px; margin:1rem auto; }
+.wide { width:100%; }
+.center { text-align:center; }
+.row-between { display:flex; justify-content:space-between; align-items:center; gap:.5rem; }
+select { font:inherit; width:100%; padding:.6rem; margin-top:.3rem; border-radius:.5rem; border:1px solid #2b3a49; background:#0b121a; color:var(--fg); }
+.cards li .grow { flex:1; min-width:0; }
+.cards li small { display:block; color:var(--muted); font-size:.78rem; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.persona { font-size:2rem; line-height:1; }
+a.btn { display:inline-flex; align-items:center; min-height:44px; padding:.7rem 1rem; border-radius:.6rem; background:var(--accent); color:#06140d; font-weight:600; text-decoration:none; }
+.ghost-link { color:var(--fg); text-decoration:none; padding:.5rem 0; }
+.ok-text { color:var(--accent) !important; } .bad-text { color:var(--danger); } .danger-text { color:var(--danger) !important; }
+.small-inline { font-weight:400; font-size:.8rem; }
+.manage { margin:.5rem 0 1rem; } .manage summary { cursor:pointer; color:var(--muted); padding:.5rem 0; }

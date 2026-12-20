@@ -4,44 +4,85 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0f1720">
-  <title>Monitor</title>
-  <link rel="manifest" href="manifest.webmanifest">
-  <link rel="icon" href="icon.svg" type="image/svg+xml">
-  <link rel="apple-touch-icon" href="icon.svg">
-  <link rel="stylesheet" href="style.css">
+  <title>vhmon</title>
+  <link rel="manifest" href="/manifest.webmanifest">
+  <link rel="icon" href="/icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="/icon.svg">
+  <link rel="stylesheet" href="/style.css">
 </head>
 <body>
   <header>
-    <h1>Monitor</h1>
-    <button id="addBtn" class="ghost">+ Add camera</button>
+    <h1><a href="/" id="homeLink">vhmon</a></h1>
+    <div id="acct" hidden>
+      <span id="acctHandle" class="muted"></span>
+      <button id="signOutBtn" class="ghost small-btn">Sign out</button>
+    </div>
   </header>
 
-  <!-- Camera list -->
-  <main id="listView">
-    <ul id="camList" class="cards"></ul>
-    <p id="emptyMsg" class="muted">No cameras yet. Tap <b>+ Add camera</b>, then open the camera app on the old phone and type the code.</p>
+  <p id="loading" class="muted center">Loading…</p>
+
+  <!-- Sign in / sign up -->
+  <main id="authView" hidden>
+    <div class="card narrow">
+      <h2 id="authTitle">Sign in</h2>
+      <button id="googleBtn" class="ghost wide">Continue with Google</button>
+      <p class="muted center">or</p>
+      <form id="authForm">
+        <label>Email <input id="email" type="email" autocomplete="email" required></label>
+        <label>Password <input id="password" type="password" autocomplete="current-password" minlength="8" required></label>
+        <button id="authBtn" class="wide">Sign in</button>
+      </form>
+      <p id="authMsg" class="muted"></p>
+      <p class="muted center"><a href="#" id="authToggle">New here? Create an account</a></p>
+    </div>
   </main>
 
-  <!-- Add camera -->
-  <dialog id="addDlg">
-    <form id="addForm" method="dialog">
-      <h2>Add a camera</h2>
-      <label>Name <input id="camName" required maxlength="60" placeholder="Baby's room"></label>
-      <div class="row"><button value="cancel" formnovalidate class="ghost">Cancel</button><button id="createBtn" value="ok">Get code</button></div>
+  <!-- First sign-in: choose handle -->
+  <main id="handleView" hidden>
+    <form id="handleForm" class="card narrow">
+      <h2>Choose your handle</h2>
+      <p class="muted">Your cameras will live at <b><span class="origin"></span>/<span id="handlePreview">your-handle</span>/…</b>.
+        It can't be changed later.</p>
+      <label>Handle <input id="handle" required pattern="[a-z0-9][a-z0-9\-]{2,29}" maxlength="30" autocapitalize="none" placeholder="e.g. sharma-family"></label>
+      <button class="wide">Continue</button>
+      <p id="handleMsg" class="muted bad-text"></p>
+    </form>
+  </main>
+
+  <!-- Camera list -->
+  <main id="listView" hidden>
+    <div class="row-between"><h2>Your cameras</h2><button id="addBtn">+ Add camera</button></div>
+    <ul id="camList" class="cards"></ul>
+    <p id="emptyMsg" class="muted">No cameras yet. Tap <b>+ Add camera</b>, then open vhmon on the old phone and type the code.</p>
+  </main>
+
+  <!-- Add / edit camera -->
+  <dialog id="camDlg">
+    <form id="camForm" method="dialog">
+      <h2 id="camDlgTitle">Add a camera</h2>
+      <label>Who does it watch?
+        <select id="personaType"></select>
+      </label>
+      <label>Their name <span class="muted">(optional)</span> <input id="personaName" maxlength="60" placeholder="e.g. Aarav"></label>
+      <label>Camera name <input id="camName" required maxlength="60" placeholder="e.g. Baby's room"></label>
+      <label>Link <span class="muted small-inline"><span class="origin"></span>/<span class="myHandle"></span>/</span>
+        <input id="camSlug" maxlength="40" pattern="[a-z0-9][a-z0-9\-]{0,39}" autocapitalize="none" placeholder="babys-room"></label>
+      <p id="camMsg" class="muted bad-text"></p>
+      <div class="row"><button value="cancel" formnovalidate class="ghost">Cancel</button><button id="camSaveBtn" value="ok">Get code</button></div>
     </form>
     <div id="codeBox" hidden>
       <h2>Pair the phone</h2>
-      <p>On the old phone, open the camera app and type:</p>
+      <p>On the old phone, open <b>vhmon</b> and type:</p>
       <p id="pairCode" class="code"></p>
       <p class="muted" id="pairStatus">Waiting for the phone… the code works for 10 minutes.</p>
       <div class="row"><button id="doneBtn" class="ghost">Close</button></div>
     </div>
   </dialog>
 
-  <!-- Live view -->
+  <!-- Live view: /<handle>/<slug> -->
   <section id="liveView" hidden>
     <div class="topbar">
-      <button id="backBtn" class="ghost">‹ Back</button>
+      <a href="/" class="ghost-link">‹ Cameras</a>
       <span id="liveName"></span>
       <span id="liveState" class="pill">Connecting…</span>
     </div>
@@ -58,8 +99,22 @@
     <p id="netStats" class="muted small mono"></p>
     <p id="camInfo" class="muted small mono"></p>
     <p class="muted small">Recordings are saved only on this device. Keep this page open while recording.</p>
+    <details class="manage">
+      <summary>Manage camera</summary>
+      <div class="controls">
+        <button id="editBtn" class="ghost">Edit</button>
+        <button id="repairBtn" class="ghost">Pair a new phone</button>
+        <button id="deleteBtn" class="ghost danger-text">Delete</button>
+      </div>
+      <p id="manageInfo" class="muted small"></p>
+    </details>
   </section>
 
-  <script src="app.js"></script>
+  <section id="notFoundView" hidden>
+    <div class="card narrow"><h2>Camera not found</h2><p class="muted">It may have been deleted, or it belongs to another account.</p><a href="/">Back to your cameras</a></div>
+  </section>
+
+  <script src="/vendor/supabase.js"></script>
+  <script src="/app.js"></script>
 </body>
 </html>

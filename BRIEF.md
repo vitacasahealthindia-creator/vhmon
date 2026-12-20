@@ -2,6 +2,8 @@
 _The Android camera app is called **vhmon**._
 
 _Replaces the earlier "FamilyMesh AI" brief. Decided with Pankaj on 2026-12-20._
+_Updated 2026-12-20: accounts, a URL per camera, personas and full remote control come before the
+overnight test (§2, §3, §6)._
 
 ## 1. Problem
 
@@ -13,14 +15,31 @@ v1 turns that phone into a camera that the caregiver can watch live, from anywhe
 
 | Part | Does | Does not |
 |---|---|---|
-| **vhmon** (Android camera app, on the old phone) | Pairs with a 6-digit code or QR. Streams live video + audio. Plays the viewer's talk-back voice through its speaker. Runs as a foreground service that survives screen-off and OEM battery savers. Guards heat and battery health. | Has no viewing UI. Stores no video. Records nothing. |
-| **Web app** (mobile-friendly, installable PWA) | Sign-up, add a camera, live view anytime from anywhere, push-to-talk via the browser mic, **record from the viewer's side**. | Is the only place to watch. |
+| **vhmon** (Android camera app, on the old phone) | First-run setup asks for **all permissions up front** (camera, mic, notifications, Do Not Disturb access for ringing, battery-optimisation exemption; flashlight and vibrate need no prompt). Pairs to a camera in the user's account with a 6-digit code or QR and asks: **"Give full control to this web account?"** Stays connected in a foreground service with the camera off until needed. Streams live video + audio, plays talk-back. With full control, obeys the web app's commands. Survives screen-off and OEM battery savers. Guards heat and battery health. | Has no viewing UI. Stores no video. Records nothing. |
+| **Web app** (mobile-friendly, installable PWA) | **Every user registers first** (email + password or Google). An account holds **many cameras**, each with **its own URL** `/<handle>/<camera-slug>` and a **persona** (who is watched). Live view anytime from anywhere, push-to-talk, **record from the viewer's side**. With full control: **turn the camera on/off remotely**, flip, flashlight, ring, vibrate, speaker volume, video quality. | Is the only place to watch. |
 | **Server** (Render, any region) | Signaling (WebSocket), pairing codes, TURN relay for phones behind mobile/CGNAT networks. | Stores no video or audio. Media never touches our disk. |
 
 ### Recording
 - Started and stopped by the viewer in the web app.
 - Recorded in the viewer's browser (`MediaRecorder`) and downloaded to their device as a file.
 - Nothing is kept on the server. Closing the tab stops the recording (the UI warns about this).
+
+### Accounts, camera URLs, personas
+- Sign-up is web-only: email + password, or Google. Each user picks a unique **handle** (e.g. `pankaj`).
+- Each camera has a **slug** (e.g. `babys-room`), so its URL is `/<handle>/<slug>`. The slug is set when
+  the camera is added and changes only if the owner edits it. Renaming the camera doesn't change the link.
+  A link always requires sign-in as the owner (or, later, an invited caregiver).
+- **Persona** = who the camera watches: Baby / Patient / Elder / Pet / Other, plus their name.
+  It sets the camera's icon and sensible defaults (e.g. talk volume, night light, later alert sensitivity).
+  No photo, because we store no images.
+
+### Full remote control
+- Asked once on the phone during setup ("Give full control to this web account?"). It can be turned
+  off on the phone at any time. The server and the phone **both** check it before obeying a command.
+- Commands: camera on/off, flip, flashlight (night light), ring (loud, even on silent/DND), vibrate,
+  speaker volume, video quality.
+- **Not optional, whoever starts the camera:** the phone shows its "streaming" notification and banner
+  and plays the chime whenever video starts, so people in the room always know.
 
 ### Out of scope for v1
 Alerts (cry/noise/motion), AI coordinator, Elder/Node/Hybrid roles, voice commands, calling,
@@ -35,14 +54,21 @@ WhatsApp, server-side recording, iOS camera app.
   will relay. We use **Cloudflare TURN**: our server fetches short-lived credentials from Cloudflare and hands
   them to each client via `/api/ice`, so no TURN secret ever reaches a browser or phone.
   Relayed video costs bandwidth: default 480p at ~400–600 kbps, viewer can pick 720p.
-- **Signaling:** Node + `ws`, JSON messages, heartbeats to drop dead sockets fast.
-- **Android:** Kotlin, `org.webrtc` (libwebrtc), Camera2 capture, foreground service of type
-  `camera|microphone`, wake lock, guided battery-optimisation exemption per OEM
+- **Signaling:** Node + `ws`, JSON messages, heartbeats to drop dead sockets fast. Remote commands
+  travel on the same socket (`{type:'command'}` viewer → server → camera).
+- **Accounts:** Supabase Auth (email + Google). The browser signs in with Supabase and sends its access
+  token to our server, which checks it. **Only our server talks to Postgres** (service-role key, server-side
+  only). Every table has row-level security on with no policies, so the browser can't read the DB directly.
+  Pairing codes live in Postgres too, so deploys no longer wipe cameras or codes.
+- **Android:** Kotlin, `org.webrtc` (libwebrtc), our own Camera2 capturer (needed to drive the
+  flashlight while streaming), a foreground service of type `camera|microphone` started during setup and
+  kept running (signaling stays connected, camera opens on command), wake lock, guided battery-optimisation exemption per OEM
   (Xiaomi/Realme/Oppo/Vivo/Samsung), thermal listener that drops resolution/fps and then pauses video
   if the phone overheats, "charge limit" advice for always-plugged phones.
-- **Privacy (DPDP Act 2023):** we store account + camera metadata only. The camera phone shows a
-  visible "streaming" indicator and plays a chime when someone connects, so people in the room know.
-  Each camera has a "pause camera" switch.
+- **Privacy (DPDP Act 2023):** we store account + camera metadata (name, slug, persona) only. The camera
+  phone shows a visible "streaming" indicator and plays a chime when someone connects or the camera is
+  switched on remotely, so people in the room know. Remote control needs consent on the phone and can be
+  revoked there. Each camera has a "pause camera" switch.
 
 ## 4. Open risks to test early
 1. Old phones (Android 8–10, 2–3 GB RAM) running libwebrtc for hours: heat and memory.
@@ -56,8 +82,8 @@ WhatsApp, server-side recording, iOS camera app.
 |---|---|---|
 | Signaling server + web app (one Node service, serves `web/` and `/ws`) | **Render** Starter plan (always on, HTTPS + WebSockets included) | Now |
 | TURN relay | **Cloudflare TURN** (Realtime). Server calls Cloudflare's `generate-ice-servers` API with its key and returns short-lived ICE servers from `/api/ice` | Now |
-| Accounts, cameras per account, sharing | **Supabase** (Auth + Postgres) | Step 5 |
-| Waking the vhmon phone, alerts | **Firebase Cloud Messaging (FCM)** | Step 4 / 7 |
+| Accounts, cameras per account, sharing | **Supabase** (Auth + Postgres, free tier) | Step 4 |
+| Waking the vhmon phone, alerts | **Firebase Cloud Messaging (FCM)** | Step 7 / 10 |
 
 Region is not a requirement. Pick the one closest to the first users.
 
@@ -67,14 +93,21 @@ Region is not a requirement. Pick the one closest to the first users.
    test with the browser test camera page across real networks: Wi-Fi and mobile data, different
    carriers, and viewers in other countries (not tied to any one carrier or country; see
    `docs/NETWORK-TEST.md`). Confirm it connects, check how often it relays, and measure data per hour.
-3. **Bare vhmon app.** Kotlin app that pairs, streams and plays talk-back. Leave it running
-   **overnight on an old MIUI (Xiaomi) phone**, plugged in. Check it survives, heat, memory, drops.
-4. **vhmon hardening.** Foreground service, battery-saver setup guide per OEM, thermal and battery
-   guards, auto-reconnect on network change, pause switch, FCM to wake the app.
-5. **Accounts and sharing.** Supabase sign-up/login, cameras per account, invite a second caregiver,
-   QR pairing, PWA install polish.
-6. **Pilot with 3–5 homes.** Real babies/patients, real old phones, collect drop and data-use stats.
-7. **Alerts.** Cry/noise/motion detection on the phone, push via FCM.
+3. **Bare vhmon app.** Kotlin app that pairs, streams and plays talk-back. _(Done; runs on an
+   emulator and a Galaxy S9+.)_
+4. **Accounts + camera URLs + personas.** Supabase sign-up/login (email + Google), handles, many
+   cameras per account at `/<handle>/<slug>`, persona per camera, pairing from the account. Data
+   survives deploys.
+5. **vhmon always-on + full remote control.** Setup wizard (all permissions up front, full-control
+   consent), foreground service that stays connected with the camera off, own Camera2 capturer;
+   web control panel: camera on/off, flip, flashlight, ring, vibrate, volume, quality.
+6. **Overnight + network test on the real design.** Galaxy S9+ and an old MIUI (Xiaomi) phone,
+   screen off, plugged in: survival, heat, memory, drops. Plus `docs/NETWORK-TEST.md`.
+7. **vhmon hardening.** Battery-saver setup guide per OEM, thermal and battery guards, auto-reconnect
+   on network change, start after reboot, FCM to wake the app if the OS killed it.
+8. **Sharing.** Invite a second caregiver, QR pairing, PWA install polish.
+9. **Pilot with 3–5 homes.** Real babies/patients, real old phones, collect drop and data-use stats.
+10. **Alerts.** Cry/noise/motion detection on the phone, push via FCM.
 
 **Later:** server-side recording, more viewers per camera via an SFU.
 

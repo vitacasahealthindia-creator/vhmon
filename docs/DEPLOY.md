@@ -15,12 +15,34 @@ Never paste them into a file in this repo, a commit, an issue or a chat log.
 Pricing: Cloudflare's free allowance covers the first TURN traffic each month; after that it's
 billed per GB. Check the current numbers on the Realtime pricing page before the pilot.
 
+## 1b. Supabase (accounts) (≈15 min)
+1. https://supabase.com → sign in → **New project** `vhmon`, region **Mumbai (ap-south-1)** (or closest
+   to your users). Keep the database password in your password manager.
+2. **SQL Editor → New query**: paste all of `supabase/migrations/20261220000000_accounts.sql` → **Run**.
+   (Or with the CLI: `supabase link --project-ref <ref>` then `supabase db push`.)
+3. **Project Settings → API Keys**: copy
+   - Project URL → `SUPABASE_URL` (e.g. `https://abcd.supabase.co`)
+   - **Publishable** key (`sb_publishable_…`) → `SUPABASE_PUBLISHABLE_KEY` (safe in browsers by design)
+   - **Secret** key (`sb_secret_…`) → `SUPABASE_SECRET_KEY` (**server only**. It bypasses all security;
+     never in the repo, never in the web app)
+4. **Authentication → URL Configuration**: Site URL `https://vhmon.onrender.com`; Redirect URLs add
+   `https://vhmon.onrender.com/**` (and `http://localhost:8080/**` for local runs).
+5. **Google sign-in**: Google Cloud Console → APIs & Services → **OAuth consent screen** (External, app
+   name vhmon) → **Credentials → Create OAuth client ID → Web application**, Authorized redirect URI =
+   the callback URL shown in Supabase under **Authentication → Sign In / Providers → Google**. Paste the
+   Client ID + Secret there and enable Google.
+6. Email sign-up: Supabase's built-in email sender is rate-limited (a few emails per hour) and meant for
+   testing. Before the pilot, set a custom SMTP under **Authentication → Emails** (may be a paid service;
+   we'll decide then).
+
 ## 2. Render service (≈10 min)
 1. Sign in at https://dashboard.render.com with GitHub.
 2. **New → Blueprint**. Connect the `vitacasahealthindia-creator/vhmon` repo (grant Render's GitHub app
    access to it if asked) and pick branch `main`.
 3. Render reads `render.yaml`: one web service `vhmon`, plan **Starter**, region **Singapore**.
-4. It asks for the two `sync: false` values. Paste `CF_TURN_KEY_ID` and `CF_TURN_API_TOKEN`.
+4. It asks for the `sync: false` values: `CF_TURN_KEY_ID`, `CF_TURN_API_TOKEN`, `SUPABASE_URL`,
+   `SUPABASE_PUBLISHABLE_KEY`, `SUPABASE_SECRET_KEY`. (Service created by hand instead? Add the same
+   five under **Environment**.)
 5. **Apply**. The first build takes a couple of minutes. Render deploys again on every push to `main`.
 6. Open `https://<your-service>.onrender.com/healthz` → should say `ok`.
 7. In **Logs**, look for `monitor server on … (TURN: Cloudflare)`. If it says `STUN only`, the env vars
@@ -30,14 +52,18 @@ billed per GB. Check the current numbers on the Realtime pricing page before the
 To change keys later: Render → service → **Environment**. To rotate: create a new TURN key in
 Cloudflare, update Render, then delete the old key in Cloudflare.
 
-## 3. Known limitation: pairings reset on each deploy
-Cameras and pairings live in `server/data.json` on the service's local disk. Render wipes that disk
-on every deploy or restart, so after a deploy you have to **add the camera and pair it again**.
-This is fine for testing. Supabase (step 5) fixes it for good. A Render persistent disk would fix it
-sooner, but it's a paid add-on, so it isn't enabled.
+## 3. Deploys
+Accounts, cameras and pairing codes live in Supabase, so deploys no longer wipe them. A deploy still
+drops live connections for a few seconds; viewers and vhmon reconnect by themselves. To skip deploys
+for Android/docs-only pushes, set **Settings → Build & Deploy → Build Filters → Included paths**:
+`server/**`, `web/**`, `render.yaml`.
 
-## 4. Local run with TURN (optional)
+## 4. Local run
+Needs Docker Desktop running and the Supabase CLI (`brew install supabase/tap/supabase`).
 ```
-cp .env.example .env      # fill in the two CF_ values; .env is git-ignored
-cd server && npm install && npm run dev
+supabase start                  # local Supabase with the migrations applied; prints its keys
+supabase status -o env          # API_URL → SUPABASE_URL, PUBLISHABLE_KEY, SECRET_KEY
+cp .env.example .env            # fill in the values; .env is git-ignored. CF_ values optional
+cd server && npm install && npm run dev   # http://localhost:8080
 ```
+Local email sign-ups need no confirmation. Local Google sign-in needs extra setup, so use email locally.

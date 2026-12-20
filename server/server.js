@@ -1,11 +1,11 @@
-// Phase 1 signaling + pairing server for the old-phone monitor.
-// Media never passes through here: it only relays WebRTC offers/answers/ICE as JSON.
+// vhmon server: accounts API, pairing, ICE servers, and WebRTC signaling.
+// Media never passes through here: it only relays offers/answers/ICE as JSON.
 const http = require('http');
 const path = require('path');
 const crypto = require('crypto');
 const express = require('express');
 const { WebSocketServer } = require('ws');
-const store = require('./store');
+const db = require('./db');
 
 const PORT = Number(process.env.PORT || 8080);
 // Cloudflare TURN: set these on the host only (Render dashboard). Never commit them.
@@ -13,49 +13,108 @@ const CF_TURN_KEY_ID = process.env.CF_TURN_KEY_ID || '';
 const CF_TURN_API_TOKEN = process.env.CF_TURN_API_TOKEN || '';
 const TURN_TTL_SEC = Number(process.env.TURN_TTL_SEC || 24 * 3600);
 const STUN_URLS = (process.env.STUN_URLS || 'stun:stun.l.google.com:19302').split(',').filter(Boolean);
-const PAIR_CODE_TTL_MS = 10 * 60 * 1000;
+const WEB = path.join(__dirname, '..', 'web');
 
 const app = express();
-app.use(express.json());
-app.use(express.static(path.join(__dirname, '..', 'web')));
+app.use(express.json({ limit: '32kb' }));
+app.use(express.static(WEB));
+// supabase-js for the browser, served from our own origin (no third-party CDN).
+app.get('/vendor/supabase.js', (_req, res) => res.sendFile(require.resolve('@supabase/supabase-js/dist/umd/supabase.js')));
 
-// ---- Pairing -------------------------------------------------------------
-// Viewer creates a camera slot and gets a 6-digit code; the phone redeems it.
-// Phase 2 replaces ownerToken with real accounts.
-const pairCodes = new Map(); // code -> { cameraId, expires }
-
-app.post('/api/cameras', (req, res) => {
-  const name = String(req.body?.name || 'Camera').slice(0, 60);
-  const { camera, ownerToken } = store.createCamera(name);
-  let code;
-  do code = String(crypto.randomInt(0, 1e6)).padStart(6, '0'); while (pairCodes.has(code));
-  pairCodes.set(code, { cameraId: camera.id, expires: Date.now() + PAIR_CODE_TTL_MS });
-  res.json({ cameraId: camera.id, name: camera.name, ownerToken, pairCode: code, expiresInSec: PAIR_CODE_TTL_MS / 1000 });
+// Async route errors → JSON. UserError messages are safe to show; anything else is logged, not leaked.
+const route = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch((e) => {
+  if (e instanceof db.UserError) return res.status(e.status).json({ error: e.message });
+  console.error(req.method, req.path, e.message || e);
+  res.status(500).json({ error: 'Something went wrong. Try again.' });
 });
 
-app.post('/api/pair', (req, res) => {
-  const code = String(req.body?.code || '');
-  const entry = pairCodes.get(code);
-  if (!entry || entry.expires < Date.now()) {
-    pairCodes.delete(code);
-    return res.status(400).json({ error: 'Code is wrong or expired' });
-  }
-  pairCodes.delete(code); // single use
-  const deviceToken = store.issueDeviceToken(entry.cameraId);
-  const camera = store.getCamera(entry.cameraId);
-  res.json({ cameraId: camera.id, name: camera.name, deviceToken });
+app.use('/api', (req, res, next) => (db.configured ? next() : res.status(503).json({ error: 'Accounts are not configured on this server.' })));
+
+// Public config for the browser. The publishable key is designed to be public; RLS blocks it from our tables.
+app.get('/api/config', (_req, res) => res.json({ supabaseUrl: db.SUPABASE_URL, supabaseKey: db.PUBLISHABLE_KEY, personas: db.PERSONAS }));
+
+// ---- account (signed-in user) -------------------------------------------------
+const bearer = (req) => (req.get('authorization') || '').replace(/^Bearer\s+/i, '') || null;
+const signedIn = route(async (req, res, next) => {
+  req.user = await db.userFromToken(bearer(req));
+  if (!req.user) return res.status(401).json({ error: 'Please sign in again.' });
+  next();
 });
 
-app.get('/api/cameras/:id', (req, res) => {
-  const cam = store.getCamera(req.params.id);
-  if (!cam || !store.checkOwner(cam.id, req.get('x-owner-token'))) return res.status(404).end();
-  res.json({ cameraId: cam.id, name: cam.name, paired: !!cam.deviceTokenHash, online: cameraSockets.has(cam.id) });
-});
+app.get('/api/me', signedIn, route(async (req, res) => {
+  const profile = await db.getProfile(req.user.id);
+  res.json({ email: req.user.email, handle: profile?.handle || null });
+}));
 
-// ---- ICE servers ---------------------------------------------------------
+app.put('/api/me/handle', signedIn, route(async (req, res) => {
+  const current = await db.getProfile(req.user.id);
+  if (current?.handle) throw new db.UserError('Your handle is already set.', 409); // changing it would break camera links
+  res.json(await db.setHandle(req.user.id, req.body?.handle));
+}));
+
+const withStatus = (c, handle) => ({ ...db.publicCamera(c, handle), online: cameraSockets.has(c.id) });
+
+app.get('/api/cameras', signedIn, route(async (req, res) => {
+  const [profile, cams] = await Promise.all([db.getProfile(req.user.id), db.listCameras(req.user.id)]);
+  res.json(cams.map((c) => withStatus(c, profile?.handle)));
+}));
+
+app.post('/api/cameras', signedIn, route(async (req, res) => {
+  const profile = await db.getProfile(req.user.id);
+  if (!profile?.handle) throw new db.UserError('Choose your handle first.', 409);
+  const cam = await db.createCamera(req.user.id, req.body || {});
+  const pair = await db.newPairCode(req.user.id, cam.id);
+  res.status(201).json({ ...withStatus(cam, profile.handle), pairCode: pair.code, expiresInSec: pair.expiresInSec });
+}));
+
+app.get('/api/cameras/by-path/:handle/:slug', signedIn, route(async (req, res) => {
+  const cam = await db.getCameraByPath(req.user.id, req.params.handle, req.params.slug);
+  if (!cam) return res.status(404).json({ error: 'Camera not found.' });
+  res.json(withStatus(cam, req.params.handle.toLowerCase()));
+}));
+
+app.get('/api/cameras/:id', signedIn, route(async (req, res) => {
+  const cam = await db.getOwnedCamera(req.user.id, req.params.id);
+  if (!cam) return res.status(404).json({ error: 'Camera not found.' });
+  res.json(withStatus(cam, (await db.getProfile(req.user.id))?.handle));
+}));
+
+app.patch('/api/cameras/:id', signedIn, route(async (req, res) => {
+  const cam = await db.updateCamera(req.user.id, req.params.id, req.body || {});
+  if (!cam) return res.status(404).json({ error: 'Camera not found.' });
+  db.forgetCamera(cam.id);
+  res.json(withStatus(cam, (await db.getProfile(req.user.id))?.handle));
+}));
+
+app.delete('/api/cameras/:id', signedIn, route(async (req, res) => {
+  if (!(await db.deleteCamera(req.user.id, req.params.id))) return res.status(404).json({ error: 'Camera not found.' });
+  db.forgetCamera(req.params.id);
+  cameraSockets.get(req.params.id)?.close(4401, 'camera deleted');
+  for (const v of viewersOf(req.params.id).values()) v.close(4404, 'camera deleted');
+  res.status(204).end();
+}));
+
+// New code to pair (or re-pair) a phone with this camera.
+app.post('/api/cameras/:id/pair-code', signedIn, route(async (req, res) => {
+  const pair = await db.newPairCode(req.user.id, req.params.id);
+  if (!pair) return res.status(404).json({ error: 'Camera not found.' });
+  res.json({ pairCode: pair.code, expiresInSec: pair.expiresInSec });
+}));
+
+// ---- pairing (the phone; no account needed, the code is the proof) ------------
+app.post('/api/pair', route(async (req, res) => {
+  const r = await db.redeemPairCode(req.body?.code, req.body?.fullControl === true);
+  if (!r) return res.status(400).json({ error: 'Code is wrong or expired' });
+  db.forgetCamera(r.cam.id);
+  cameraSockets.get(r.cam.id)?.close(4401, 'paired to another phone'); // the old phone's token is now invalid
+  const pub = db.publicCamera(r.cam);
+  res.json({ cameraId: pub.cameraId, name: pub.name, persona: pub.persona, settings: pub.settings, fullControl: pub.fullControl, deviceToken: r.deviceToken });
+}));
+
+// ---- ICE servers ----------------------------------------------------------------
 // The server asks Cloudflare for short-lived TURN credentials and hands them out, so the
-// Cloudflare token never reaches a browser or phone. Only paired cameras and their owners
-// may ask, so strangers can't spend our relay bandwidth.
+// Cloudflare token never reaches a browser or phone. Only a camera's phone or its signed-in
+// owner may ask, so strangers can't spend our relay bandwidth.
 let turnCache = null; // { iceServers, expires }
 
 async function cloudflareIce() {
@@ -76,36 +135,51 @@ async function cloudflareIce() {
   return list;
 }
 
-app.get('/api/ice', async (req, res) => {
-  const id = String(req.query.cameraId || '');
-  const t = req.get('x-token');
-  if (!store.getCamera(id) || !(store.checkOwner(id, t) || store.checkDevice(id, t))) return res.status(401).end();
-  res.set('Cache-Control', 'no-store');
-  if (!CF_TURN_KEY_ID || !CF_TURN_API_TOKEN) return res.json({ iceServers: [{ urls: STUN_URLS }], relay: false });
+async function iceServers() {
+  if (!CF_TURN_KEY_ID || !CF_TURN_API_TOKEN) return { iceServers: [{ urls: STUN_URLS }], relay: false };
   try {
-    res.json({ iceServers: await cloudflareIce(), relay: true });
+    return { iceServers: await cloudflareIce(), relay: true };
   } catch (e) {
     console.error('TURN credentials failed:', e.message); // never log the token
-    res.json({ iceServers: [{ urls: STUN_URLS }], relay: false });
+    return { iceServers: [{ urls: STUN_URLS }], relay: false };
   }
-});
+}
+
+app.get('/api/ice', route(async (req, res) => {
+  const id = String(req.query.cameraId || '');
+  const deviceToken = req.get('x-token');
+  let ok = false;
+  if (deviceToken) ok = db.checkDevice(await db.getCamera(id), deviceToken);
+  else {
+    const user = await db.userFromToken(bearer(req));
+    ok = !!user && !!(await db.getOwnedCamera(user.id, id));
+  }
+  if (!ok) return res.status(401).end();
+  res.set('Cache-Control', 'no-store').json(await iceServers());
+}));
 
 app.get('/healthz', (_req, res) => res.send('ok'));
 
-// Deeper check for uptime monitors: is TURN usable? 503 if TURN is configured but failing.
-// Uses the cached credentials, so polling it doesn't hit Cloudflare each time. No secrets or IDs.
+// Deeper check for uptime monitors: is TURN usable, is the DB reachable? 503 if either is broken.
+// Uses the cached TURN credentials, so polling it doesn't hit Cloudflare each time. No secrets or IDs.
 app.get('/healthz/full', async (_req, res) => {
   let turn = 'off';
   if (CF_TURN_KEY_ID && CF_TURN_API_TOKEN) {
     try { turn = (await cloudflareIce()).some((s) => s.credential) ? 'ok' : 'no-relay-servers'; }
     catch (e) { turn = `error: ${e.message}`; }
   }
+  let database = 'off';
+  if (db.configured) {
+    try { await db.getCamera('00000000-0000-0000-0000-000000000000', { fresh: true }); database = 'ok'; }
+    catch (e) { database = `error: ${e.message}`; }
+  }
   let viewers = 0;
   for (const m of viewerSockets.values()) viewers += m.size;
+  const broken = turn.startsWith('error') || turn === 'no-relay-servers' || database.startsWith('error');
   res.set('Cache-Control', 'no-store');
-  res.status(turn === 'ok' || turn === 'off' ? 200 : 503).json({
-    status: turn === 'ok' ? 'ok' : turn === 'off' ? 'degraded' : 'error',
-    turn,
+  res.status(broken ? 503 : 200).json({
+    status: broken ? 'error' : turn === 'ok' && database === 'ok' ? 'ok' : 'degraded',
+    turn, database,
     uptimeSec: Math.round(process.uptime()),
     camerasOnline: cameraSockets.size,
     viewersOnline: viewers,
@@ -113,64 +187,96 @@ app.get('/healthz/full', async (_req, res) => {
   });
 });
 
-// ---- Signaling -----------------------------------------------------------
+// Camera pages: /<handle>/<slug> is the web app; it loads the camera after sign-in.
+app.get('/:handle/:slug', (req, res, next) =>
+  (/^[a-z0-9][a-z0-9-]{2,29}$/i.test(req.params.handle) && !['api', 'ws', 'vendor'].includes(req.params.handle) ? res.sendFile(path.join(WEB, 'index.html')) : next()));
+
+// ---- signaling ------------------------------------------------------------------
+// Camera: /ws?role=camera&cameraId=…&token=<deviceToken>
+// Viewer: /ws?role=viewer&cameraId=…, then its first message is {type:'auth', token:<Supabase access token>}
+//         (kept out of the URL so it never lands in proxy logs).
 const server = http.createServer(app);
-const wss = new WebSocketServer({ server, path: '/ws' });
+const wss = new WebSocketServer({ server, path: '/ws', maxPayload: 256 * 1024 });
 const cameraSockets = new Map(); // cameraId -> ws
 const viewerSockets = new Map(); // cameraId -> Map(viewerId -> ws)
 
 const send = (ws, msg) => ws && ws.readyState === 1 && ws.send(JSON.stringify(msg));
 const viewersOf = (id) => viewerSockets.get(id) || new Map();
+const parse = (raw) => { try { return JSON.parse(raw); } catch { return null; } };
 
-wss.on('connection', (ws, req) => {
-  const url = new URL(req.url, 'http://x');
-  const role = url.searchParams.get('role');
-  const cameraId = url.searchParams.get('cameraId');
-  const token = url.searchParams.get('token');
-  const cam = cameraId && store.getCamera(cameraId);
-
-  const ok = cam && (role === 'camera' ? store.checkDevice(cameraId, token)
-                   : role === 'viewer' ? store.checkOwner(cameraId, token) : false);
-  if (!ok) return ws.close(4401, 'unauthorized');
-
+wss.on('connection', async (ws, req) => {
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
-
-  if (role === 'camera') {
-    const old = cameraSockets.get(cameraId);
-    if (old) old.close(4409, 'replaced');
-    cameraSockets.set(cameraId, ws);
-    // Tell the camera who is already waiting, and tell viewers the camera is up.
-    for (const [viewerId, v] of viewersOf(cameraId)) {
-      send(v, { type: 'camera-status', online: true });
-      send(ws, { type: 'viewer-joined', viewerId });
-    }
-    ws.on('message', (raw) => {
-      let msg; try { msg = JSON.parse(raw); } catch { return; }
-      if (msg.type === 'signal' && msg.to) send(viewersOf(cameraId).get(msg.to), { type: 'signal', data: msg.data });
-      else if (msg.type === 'status') for (const v of viewersOf(cameraId).values()) send(v, { type: 'camera-info', info: msg.info });
-    });
-    ws.on('close', () => {
-      if (cameraSockets.get(cameraId) !== ws) return;
-      cameraSockets.delete(cameraId);
-      for (const v of viewersOf(cameraId).values()) send(v, { type: 'camera-status', online: false });
-    });
-  } else {
-    const viewerId = crypto.randomUUID();
-    if (!viewerSockets.has(cameraId)) viewerSockets.set(cameraId, new Map());
-    viewerSockets.get(cameraId).set(viewerId, ws);
-    send(ws, { type: 'hello', viewerId, online: cameraSockets.has(cameraId) });
-    send(cameraSockets.get(cameraId), { type: 'viewer-joined', viewerId });
-    ws.on('message', (raw) => {
-      let msg; try { msg = JSON.parse(raw); } catch { return; }
-      if (msg.type === 'signal') send(cameraSockets.get(cameraId), { type: 'signal', from: viewerId, data: msg.data });
-    });
-    ws.on('close', () => {
-      viewersOf(cameraId).delete(viewerId);
-      send(cameraSockets.get(cameraId), { type: 'viewer-left', viewerId });
-    });
+  ws.on('error', () => {});
+  const url = new URL(req.url, 'http://x');
+  const role = url.searchParams.get('role');
+  const cameraId = url.searchParams.get('cameraId') || '';
+  try {
+    if (!db.configured) return ws.close(1013, 'accounts not configured');
+    if (role === 'camera') {
+      const cam = await db.getCamera(cameraId, { fresh: true });
+      if (!db.checkDevice(cam, url.searchParams.get('token'))) return ws.close(4401, 'unauthorized');
+      if (ws.readyState === 1) onCamera(ws, cameraId);
+    } else if (role === 'viewer') {
+      const msg = await firstMessage(ws, 10_000);
+      const user = msg?.type === 'auth' ? await db.userFromToken(msg.token) : null;
+      if (!user || !(await db.getOwnedCamera(user.id, cameraId))) return ws.close(4401, 'unauthorized');
+      if (ws.readyState === 1) onViewer(ws, cameraId);
+    } else ws.close(4400, 'bad role');
+  } catch (e) {
+    console.error('ws auth failed:', e.message);
+    ws.close(1011, 'server error');
   }
 });
+
+function firstMessage(ws, ms) {
+  return new Promise((resolve) => {
+    const t = setTimeout(() => { ws.off('message', on); resolve(null); }, ms);
+    const on = (raw) => { clearTimeout(t); resolve(parse(raw)); };
+    ws.once('message', on);
+    ws.once('close', () => { clearTimeout(t); resolve(null); });
+  });
+}
+
+function onCamera(ws, cameraId) {
+  const old = cameraSockets.get(cameraId);
+  if (old) old.close(4409, 'replaced');
+  cameraSockets.set(cameraId, ws);
+  // Tell the camera who is already waiting, and tell viewers the camera is up.
+  for (const [viewerId, v] of viewersOf(cameraId)) {
+    send(v, { type: 'camera-status', online: true });
+    send(ws, { type: 'viewer-joined', viewerId });
+  }
+  ws.on('message', (raw) => {
+    const msg = parse(raw);
+    if (!msg) return;
+    if (msg.type === 'signal' && msg.to) send(viewersOf(cameraId).get(msg.to), { type: 'signal', data: msg.data });
+    else if (msg.type === 'status') for (const v of viewersOf(cameraId).values()) send(v, { type: 'camera-info', info: msg.info });
+  });
+  ws.on('close', () => {
+    if (cameraSockets.get(cameraId) !== ws) return;
+    cameraSockets.delete(cameraId);
+    for (const v of viewersOf(cameraId).values()) send(v, { type: 'camera-status', online: false });
+  });
+}
+
+function onViewer(ws, cameraId) {
+  const viewerId = crypto.randomUUID();
+  if (!viewerSockets.has(cameraId)) viewerSockets.set(cameraId, new Map());
+  viewerSockets.get(cameraId).set(viewerId, ws);
+  send(ws, { type: 'hello', viewerId, online: cameraSockets.has(cameraId) });
+  send(cameraSockets.get(cameraId), { type: 'viewer-joined', viewerId });
+  ws.on('message', (raw) => {
+    const msg = parse(raw);
+    if (msg?.type === 'signal') send(cameraSockets.get(cameraId), { type: 'signal', from: viewerId, data: msg.data });
+  });
+  ws.on('close', () => {
+    const m = viewersOf(cameraId);
+    m.delete(viewerId);
+    if (!m.size) viewerSockets.delete(cameraId);
+    send(cameraSockets.get(cameraId), { type: 'viewer-left', viewerId });
+  });
+}
 
 // Drop sockets that stopped answering (phone lost network, laptop slept).
 setInterval(() => {
@@ -181,6 +287,4 @@ setInterval(() => {
   }
 }, 15000);
 
-setInterval(() => { const now = Date.now(); for (const [c, e] of pairCodes) if (e.expires < now) pairCodes.delete(c); }, 60000);
-
-server.listen(PORT, () => console.log(`monitor server on http://localhost:${PORT} (TURN: ${CF_TURN_KEY_ID && CF_TURN_API_TOKEN ? 'Cloudflare' : 'off, STUN only'})`));
+server.listen(PORT, () => console.log(`vhmon server on http://localhost:${PORT} (TURN: ${CF_TURN_KEY_ID && CF_TURN_API_TOKEN ? 'Cloudflare' : 'off, STUN only'}; accounts: ${db.configured ? 'Supabase' : 'NOT CONFIGURED'})`));

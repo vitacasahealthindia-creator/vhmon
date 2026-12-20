@@ -1,0 +1,184 @@
+// Accounts + cameras in Supabase Postgres. Only this server talks to the DB, with the secret key.
+// Stored: account handle, camera name/slug/persona/settings, token hashes. No video, audio or images.
+const crypto = require('crypto');
+const { createClient } = require('@supabase/supabase-js');
+
+const SUPABASE_URL = process.env.SUPABASE_URL || '';
+const SECRET_KEY = process.env.SUPABASE_SECRET_KEY || '';        // server only, never sent anywhere
+const PUBLISHABLE_KEY = process.env.SUPABASE_PUBLISHABLE_KEY || ''; // safe for browsers by design
+const PAIR_CODE_TTL_MS = 10 * 60 * 1000;
+
+const configured = !!(SUPABASE_URL && SECRET_KEY && PUBLISHABLE_KEY);
+const sb = configured ? createClient(SUPABASE_URL, SECRET_KEY, { auth: { persistSession: false, autoRefreshToken: false } }) : null;
+
+const hash = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
+const newToken = () => crypto.randomBytes(24).toString('base64url');
+const safeEq = (a, b) => !!a && !!b && a.length === b.length && crypto.timingSafeEqual(Buffer.from(a), Buffer.from(b));
+
+// Persona = who the camera watches. Sets the icon and default settings (used by vhmon in step 5).
+const PERSONAS = {
+  baby:    { icon: '👶', label: 'Baby',    settings: { talkVolume: 60, chime: 'soft', nightLight: false } },
+  patient: { icon: '🛏️', label: 'Patient', settings: { talkVolume: 90, chime: 'normal', nightLight: false } },
+  elder:   { icon: '🧓', label: 'Elder',   settings: { talkVolume: 100, chime: 'normal', nightLight: false } },
+  pet:     { icon: '🐾', label: 'Pet',     settings: { talkVolume: 80, chime: 'soft', nightLight: false } },
+  other:   { icon: '📷', label: 'Other',   settings: { talkVolume: 80, chime: 'normal', nightLight: false } },
+};
+
+// Handles that would clash with app routes or static files.
+const RESERVED = new Set(['api', 'ws', 'vendor', 'healthz', 'camera', 'camera-html', 'app', 'www', 'admin', 'login',
+  'signup', 'signin', 'logout', 'settings', 'account', 'help', 'about', 'privacy', 'terms', 'static', 'assets', 'sw', 'icon',
+  'manifest', 'style', 'index', 'docs', 'support', 'vhmon', 'vitacasa', 'root', 'null', 'undefined']);
+
+const HANDLE_RE = /^[a-z0-9][a-z0-9-]{2,29}$/;
+const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
+const slugify = (s) => String(s || '').toLowerCase().normalize('NFKD').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'camera';
+
+class UserError extends Error { constructor(msg, status = 400) { super(msg); this.status = status; } }
+const must = ({ data, error }) => { if (error) throw error; return data; };
+
+// ---- auth: verify a Supabase access token (cached briefly so each API call isn't a round trip)
+const userCache = new Map(); // token -> { user, until }
+async function userFromToken(token) {
+  if (!token || !sb) return null;
+  const hit = userCache.get(token);
+  if (hit && hit.until > Date.now()) return hit.user;
+  const { data, error } = await sb.auth.getUser(token);
+  const user = error ? null : data.user;
+  userCache.set(token, { user, until: Date.now() + 60_000 });
+  if (userCache.size > 5000) userCache.clear();
+  return user;
+}
+
+// ---- profiles
+async function getProfile(userId) {
+  return must(await sb.from('profiles').select('handle').eq('id', userId).maybeSingle());
+}
+async function setHandle(userId, handle) {
+  handle = String(handle || '').toLowerCase().trim();
+  if (!HANDLE_RE.test(handle)) throw new UserError('Handle: 3–30 characters, lowercase letters, digits and dashes.');
+  if (RESERVED.has(handle)) throw new UserError('That handle is reserved. Try another.');
+  const { error } = await sb.from('profiles').upsert({ id: userId, handle });
+  if (error?.code === '23505') throw new UserError('That handle is taken. Try another.', 409);
+  if (error) throw error;
+  return { handle };
+}
+
+// ---- cameras
+const COLS = 'id, owner_id, slug, name, persona_type, persona_name, settings, full_control, paired_at, created_at';
+const publicCamera = (c, handle) => ({
+  cameraId: c.id, name: c.name, slug: c.slug, url: handle ? `/${handle}/${c.slug}` : null,
+  persona: { type: c.persona_type, name: c.persona_name || '', icon: PERSONAS[c.persona_type]?.icon || '📷' },
+  settings: c.settings, fullControl: c.full_control, paired: !!c.paired_at, pairedAt: c.paired_at,
+});
+
+async function listCameras(userId) {
+  return must(await sb.from('cameras').select(COLS).eq('owner_id', userId).order('created_at'));
+}
+async function getOwnedCamera(userId, cameraId) {
+  if (!/^[0-9a-f-]{36}$/i.test(String(cameraId))) return null;
+  return must(await sb.from('cameras').select(COLS).eq('id', cameraId).eq('owner_id', userId).maybeSingle());
+}
+async function getCameraByPath(userId, handle, slug) {
+  const p = must(await sb.from('profiles').select('id').eq('handle', String(handle).toLowerCase()).maybeSingle());
+  if (!p || p.id !== userId) return null; // only the owner, for now (invites are step 8)
+  return must(await sb.from('cameras').select(COLS).eq('owner_id', userId).eq('slug', String(slug).toLowerCase()).maybeSingle());
+}
+
+function cleanPersona(persona = {}) {
+  const type = PERSONAS[persona.type] ? persona.type : 'other';
+  return { persona_type: type, persona_name: String(persona.name || '').trim().slice(0, 60) || null };
+}
+
+async function createCamera(userId, { name, slug, persona }) {
+  name = String(name || '').trim().slice(0, 60);
+  if (!name) throw new UserError('Give the camera a name.');
+  const p = cleanPersona(persona);
+  let base = slug ? String(slug).toLowerCase() : slugify(name);
+  if (!SLUG_RE.test(base)) throw new UserError('Link name: lowercase letters, digits and dashes.');
+  // Explicit slug must be free; an automatic one gets -2, -3… if taken.
+  for (let n = 1; n <= 50; n++) {
+    const s = n === 1 ? base : `${base.slice(0, 36)}-${n}`;
+    const { data, error } = await sb.from('cameras').insert({
+      owner_id: userId, name, slug: s, ...p, settings: PERSONAS[p.persona_type].settings,
+    }).select(COLS).single();
+    if (!error) return data;
+    if (error.code !== '23505') throw error;
+    if (slug) throw new UserError('You already have a camera with that link name.', 409);
+  }
+  throw new UserError('Could not pick a link name. Try another.');
+}
+
+async function updateCamera(userId, cameraId, patch) {
+  const cam = await getOwnedCamera(userId, cameraId);
+  if (!cam) return null;
+  const upd = {};
+  if (patch.name !== undefined) {
+    upd.name = String(patch.name).trim().slice(0, 60);
+    if (!upd.name) throw new UserError('Give the camera a name.');
+  }
+  if (patch.slug !== undefined) {
+    upd.slug = String(patch.slug).toLowerCase().trim();
+    if (!SLUG_RE.test(upd.slug)) throw new UserError('Link name: lowercase letters, digits and dashes.');
+  }
+  if (patch.persona !== undefined) {
+    Object.assign(upd, cleanPersona(patch.persona));
+    // A new persona type brings its defaults; keep settings the user already changed for the same type.
+    if (upd.persona_type !== cam.persona_type) upd.settings = { ...PERSONAS[upd.persona_type].settings };
+  }
+  const { data, error } = await sb.from('cameras').update(upd).eq('id', cam.id).select(COLS).single();
+  if (error?.code === '23505') throw new UserError('You already have a camera with that link name.', 409);
+  if (error) throw error;
+  return data;
+}
+
+async function deleteCamera(userId, cameraId) {
+  const { data, error } = await sb.from('cameras').delete().eq('id', cameraId).eq('owner_id', userId).select('id');
+  if (error) throw error;
+  return data.length > 0;
+}
+
+// ---- pairing
+async function newPairCode(userId, cameraId) {
+  const cam = await getOwnedCamera(userId, cameraId);
+  if (!cam) return null;
+  await sb.from('pair_codes').delete().eq('camera_id', cam.id); // one live code per camera
+  await sb.from('pair_codes').delete().lt('expires_at', new Date().toISOString()); // housekeeping
+  for (let i = 0; i < 10; i++) {
+    const code = String(crypto.randomInt(0, 1e6)).padStart(6, '0');
+    const { error } = await sb.from('pair_codes').insert({ camera_id: cam.id, code, expires_at: new Date(Date.now() + PAIR_CODE_TTL_MS).toISOString() });
+    if (!error) return { code, expiresInSec: PAIR_CODE_TTL_MS / 1000 };
+    if (error.code !== '23505') throw error;
+  }
+  throw new Error('could not allocate a pairing code');
+}
+
+/** Phone redeems a code. Re-pairing replaces (revokes) the previous phone's token. */
+async function redeemPairCode(code, fullControl) {
+  code = String(code || '');
+  if (!/^\d{6}$/.test(code)) return null;
+  const token = newToken();
+  const rows = must(await sb.rpc('redeem_pair_code', { p_code: code, p_token_hash: hash(token), p_full_control: !!fullControl }));
+  const cam = rows?.[0];
+  if (!cam) return null;
+  return { cam, deviceToken: token };
+}
+
+// ---- token checks used by /ws and /api/ice
+const camCache = new Map(); // cameraId -> { cam, until }: the WS heartbeat path shouldn't hit the DB every time
+async function getCamera(cameraId, { fresh = false } = {}) {
+  if (!/^[0-9a-f-]{36}$/i.test(String(cameraId))) return null;
+  const hit = camCache.get(cameraId);
+  if (!fresh && hit && hit.until > Date.now()) return hit.cam;
+  const cam = must(await sb.from('cameras').select(`${COLS}, device_token_hash`).eq('id', cameraId).maybeSingle());
+  camCache.set(cameraId, { cam, until: Date.now() + 30_000 });
+  return cam;
+}
+const forgetCamera = (cameraId) => camCache.delete(cameraId);
+const checkDevice = (cam, token) => !!cam && safeEq(cam.device_token_hash, token && hash(token));
+
+module.exports = {
+  configured, PUBLISHABLE_KEY, SUPABASE_URL, PERSONAS, UserError,
+  userFromToken, getProfile, setHandle,
+  listCameras, getOwnedCamera, getCameraByPath, createCamera, updateCamera, deleteCamera, publicCamera,
+  newPairCode, redeemPairCode, getCamera, forgetCamera, checkDevice,
+};
