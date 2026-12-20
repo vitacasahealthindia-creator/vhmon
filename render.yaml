@@ -11,6 +11,13 @@ services:
     startCommand: node server/server.js
     healthCheckPath: /healthz
     autoDeploy: true
+    # Redeploy only when the server or web app changes. Every deploy restarts the server, which
+    # clears pairing codes and cameras until accounts move to Supabase (step 5).
+    buildFilter:
+      paths:
+        - server/**
+        - web/**
+        - render.yaml
     envVars:
       - key: NODE_VERSION
         value: "22"
