@@ -1,0 +1,63 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#0f1720">
+  <title>Monitor</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icon.svg" type="image/svg+xml">
+  <link rel="apple-touch-icon" href="icon.svg">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <header>
+    <h1>Monitor</h1>
+    <button id="addBtn" class="ghost">+ Add camera</button>
+  </header>
+
+  <!-- Camera list -->
+  <main id="listView">
+    <ul id="camList" class="cards"></ul>
+    <p id="emptyMsg" class="muted">No cameras yet. Tap <b>+ Add camera</b>, then open the camera app on the old phone and type the code.</p>
+  </main>
+
+  <!-- Add camera -->
+  <dialog id="addDlg">
+    <form id="addForm" method="dialog">
+      <h2>Add a camera</h2>
+      <label>Name <input id="camName" required maxlength="60" placeholder="Baby's room"></label>
+      <div class="row"><button value="cancel" formnovalidate class="ghost">Cancel</button><button id="createBtn" value="ok">Get code</button></div>
+    </form>
+    <div id="codeBox" hidden>
+      <h2>Pair the phone</h2>
+      <p>On the old phone, open the camera app and type:</p>
+      <p id="pairCode" class="code"></p>
+      <p class="muted" id="pairStatus">Waiting for the phone… the code works for 10 minutes.</p>
+      <div class="row"><button id="doneBtn" class="ghost">Close</button></div>
+    </div>
+  </dialog>
+
+  <!-- Live view -->
+  <section id="liveView" hidden>
+    <div class="topbar">
+      <button id="backBtn" class="ghost">‹ Back</button>
+      <span id="liveName"></span>
+      <span id="liveState" class="pill">Connecting…</span>
+    </div>
+    <div class="stage">
+      <video id="video" playsinline autoplay muted></video>
+      <div id="recBadge" class="rec" hidden>● REC <span id="recTime">00:00</span></div>
+      <button id="soundBtn" class="overlay">🔇 Tap for sound</button>
+    </div>
+    <div class="controls">
+      <button id="talkBtn">🎙️ Talk</button>
+      <button id="recBtn">⏺ Record</button>
+      <button id="fullBtn" class="ghost">⛶</button>
+    </div>
+    <p class="muted small">Recordings are saved only on this device. Keep this page open while recording.</p>
+  </section>
+
+  <script src="app.js"></script>
+</body>
+</html>

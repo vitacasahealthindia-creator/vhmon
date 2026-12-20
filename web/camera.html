@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>vhmon test camera</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <!-- Phase 1 stand-in for vhmon (the Android camera app). Same signaling protocol, so vhmon
+       can be checked against this page message for message. -->
+  <header><h1>vhmon test camera</h1><span id="state" class="pill">Not paired</span></header>
+  <main>
+    <form id="pairForm">
+      <label>Pairing code <input id="code" inputmode="numeric" pattern="\d{6}" maxlength="6" required placeholder="6 digits"></label>
+      <div class="row"><button>Pair</button></div>
+    </form>
+    <div id="paired" hidden>
+      <p><b id="camName"></b> · <span id="viewers">0 watching</span></p>
+      <video id="preview" class="preview" playsinline autoplay muted></video>
+      <div class="controls">
+        <button id="startBtn">Start camera</button>
+        <button id="flipBtn" class="ghost">Flip</button>
+        <button id="unpairBtn" class="ghost">Unpair</button>
+      </div>
+      <p class="muted small">This page plays the viewer's voice and chimes when someone starts watching.</p>
+    </div>
+  </main>
+  <script src="camera.js"></script>
+</body>
+</html>
