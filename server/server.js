@@ -92,6 +92,27 @@ app.get('/api/ice', async (req, res) => {
 
 app.get('/healthz', (_req, res) => res.send('ok'));
 
+// Deeper check for uptime monitors: is TURN usable? 503 if TURN is configured but failing.
+// Uses the cached credentials, so polling it doesn't hit Cloudflare each time. No secrets or IDs.
+app.get('/healthz/full', async (_req, res) => {
+  let turn = 'off';
+  if (CF_TURN_KEY_ID && CF_TURN_API_TOKEN) {
+    try { turn = (await cloudflareIce()).some((s) => s.credential) ? 'ok' : 'no-relay-servers'; }
+    catch (e) { turn = `error: ${e.message}`; }
+  }
+  let viewers = 0;
+  for (const m of viewerSockets.values()) viewers += m.size;
+  res.set('Cache-Control', 'no-store');
+  res.status(turn === 'ok' || turn === 'off' ? 200 : 503).json({
+    status: turn === 'ok' ? 'ok' : turn === 'off' ? 'degraded' : 'error',
+    turn,
+    uptimeSec: Math.round(process.uptime()),
+    camerasOnline: cameraSockets.size,
+    viewersOnline: viewers,
+    commit: (process.env.RENDER_GIT_COMMIT || '').slice(0, 7) || undefined,
+  });
+});
+
 // ---- Signaling -----------------------------------------------------------
 const server = http.createServer(app);
 const wss = new WebSocketServer({ server, path: '/ws' });

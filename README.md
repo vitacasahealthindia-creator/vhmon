@@ -46,6 +46,12 @@ WebSocket `/ws?role=camera|viewer&cameraId=…&token=…`
 - The viewer always makes the offer (video recvonly, audio sendrecv). The camera answers and adds its tracks.
 - Close codes: 4401 unauthorized, 4409 camera opened on another device.
 
+## Health checks
+- `GET /healthz` → `ok`: process is up (Render's health check).
+- `GET /healthz/full` → JSON `{status, turn, uptimeSec, camerasOnline, viewersOnline, commit}`.
+  `200` when TURN works (`ok`) or isn't configured (`degraded`), `503` when TURN is configured but
+  failing. Point an uptime monitor here. It reuses cached credentials, so polling doesn't hit Cloudflare.
+
 ## ICE servers
 `GET /api/ice?cameraId=…` with header `x-token: <ownerToken or deviceToken>` → `{iceServers, relay}`.
 Unauthenticated calls get 401, so strangers can't use our TURN bandwidth. Fetch it fresh for every
