@@ -4,11 +4,11 @@ plugins {
 }
 
 android {
-    namespace = "app.vhmon"
+    namespace = "app.vhmon" // code package only (Kotlin cannot use `in` unquoted); users see applicationId
     compileSdk = 35
 
     defaultConfig {
-        applicationId = "app.vhmon"
+        applicationId = "in.vitacasahealth.vhmon" // reverse of vitacasahealth.in; permanent once on Play
         minSdk = 26          // Android 8: oldest phones we target
         targetSdk = 35
         versionCode = 1

@@ -19,7 +19,7 @@ import java.util.Locale
 /**
  * Overnight-test numbers (BRIEF risk 1 and 2): heat, memory, battery, and connection drops.
  * Shown on screen, sent to viewers as `status`, and appended once a minute to
- * Android/data/app.vhmon/files/health.csv. No video, audio or images are stored.
+ * Android/data/in.vitacasahealth.vhmon/files/health.csv. No video, audio or images are stored.
  */
 class Health(private val ctx: Context) {
     private val startedAt = SystemClock.elapsedRealtime()

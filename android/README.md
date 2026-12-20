@@ -18,6 +18,7 @@ Or open the `android/` folder in Android Studio and press Run.
 
 - Default server: `https://vhmon.onrender.com` (editable on the pairing screen, e.g.
   `http://<laptop-ip>:8080` for a local server; debug builds allow plain http).
+- App ID `in.vitacasahealth.vhmon` (code package stays `app.vhmon`).
 - Android 8+ (minSdk 26), ARM only (`armeabi-v7a`, `arm64-v8a`).
 - WebRTC: `io.getstream:stream-webrtc-android` (prebuilt libwebrtc, `org.webrtc` API, Apache-2.0).
   Google stopped publishing official Android builds.
@@ -39,9 +40,9 @@ Or open the `android/` folder in Android Studio and press Run.
    connection drops, failed viewer connections, Android thermal status (0 = none … 3 = severe).
    Viewers see the same under the video ("Phone: …").
 
-Health is also appended every minute to `Android/data/app.vhmon/files/health.csv`:
+Health is also appended every minute to `Android/data/in.vitacasahealth.vhmon/files/health.csv`:
 ```
-adb pull /sdcard/Android/data/app.vhmon/files/health.csv
+adb pull /sdcard/Android/data/in.vitacasahealth.vhmon/files/health.csv
 ```
 It holds only numbers: no video, audio or images.
 
