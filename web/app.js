@@ -66,6 +66,7 @@ function closeLive() {
   stopRecording();
   stopTalk();
   pc?.close(); pc = null;
+  $('netStats').textContent = '';
   ws?.close(); ws = null;
   $('video').srcObject = null;
   $('liveView').hidden = true; $('listView').hidden = false; $('addBtn').hidden = false;
@@ -100,11 +101,12 @@ function teardownPeer() {
   stopRecording();
   if (micTrack) stopTalk();
   pc?.close(); pc = null;
+  $('netStats').textContent = '';
 }
 
 async function startPeer() {
   teardownPeer();
-  const { iceServers } = await fetch('/api/ice').then((r) => r.json());
+  const { iceServers } = await fetch(`/api/ice?cameraId=${current.cameraId}`, { headers: { 'x-token': current.ownerToken } }).then((r) => r.json());
   const p = (pc = new RTCPeerConnection({ iceServers }));
   p.addTransceiver('video', { direction: 'recvonly' });
   audioSender = p.addTransceiver('audio', { direction: 'sendrecv' }).sender; // talk-back goes here via replaceTrack
@@ -118,8 +120,33 @@ async function startPeer() {
     else if (s === 'failed') { setState('Reconnecting…'); setTimeout(() => pc === p && startPeer(), 1500); }
     else if (s === 'disconnected') setState('Weak network…');
   };
+  watchStats(p);
   await p.setLocalDescription(await p.createOffer());
   ws.send(JSON.stringify({ type: 'signal', data: { sdp: p.localDescription } }));
+}
+
+// Connection stats for network testing: direct vs relay (TURN), bitrate, data used.
+function watchStats(p) {
+  const t0 = Date.now(); let last = null;
+  const tick = async () => {
+    if (pc !== p) return;
+    const stats = await p.getStats(); let pair, bytes = 0;
+    stats.forEach((r) => {
+      if (r.type === 'transport' && r.selectedCandidatePairId) pair = stats.get(r.selectedCandidatePairId);
+      if (r.type === 'candidate-pair' && r.nominated && r.state === 'succeeded' && !pair) pair = r;
+    });
+    if (pair) {
+      bytes = pair.bytesReceived + pair.bytesSent;
+      const loc = stats.get(pair.localCandidateId), rem = stats.get(pair.remoteCandidateId);
+      const relay = loc?.candidateType === 'relay' || rem?.candidateType === 'relay';
+      const kbps = last ? ((bytes - last.bytes) * 8) / (Date.now() - last.at) : 0;
+      const mb = bytes / 1e6, hrs = (Date.now() - t0) / 3.6e6;
+      $('netStats').textContent = `${relay ? 'RELAY (TURN)' : 'DIRECT'} ${loc?.protocol || ''}/${loc?.candidateType || '?'}→${rem?.candidateType || '?'} · ${kbps.toFixed(0)} kbps · ${mb.toFixed(1)} MB · ~${hrs > 0.01 ? (mb / hrs).toFixed(0) : '–'} MB/h`;
+      last = { bytes, at: Date.now() };
+    }
+    setTimeout(tick, 2000);
+  };
+  tick();
 }
 
 // Sound: browsers only autoplay muted video, so the viewer taps once to hear the room.

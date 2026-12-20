@@ -64,8 +64,9 @@ Region is not a requirement. Pick the one closest to the first users.
 ## 6. Execution order
 1. **Git repo.** Create a private repo and move this scaffold into it.
 2. **Deploy + real-network test.** Deploy to Render, wire Cloudflare TURN into `/api/ice`, then
-   test with the browser test camera page on one phone on **Jio** and a viewer on **Airtel** (and
-   swap). Confirm it connects, check how often it relays, and measure data per hour.
+   test with the browser test camera page across real networks: Wi-Fi and mobile data, different
+   carriers, and viewers in other countries (not tied to any one carrier or country; see
+   `docs/NETWORK-TEST.md`). Confirm it connects, check how often it relays, and measure data per hour.
 3. **Bare vhmon app.** Kotlin app that pairs, streams and plays talk-back. Leave it running
    **overnight on an old MIUI (Xiaomi) phone**, plugged in. Check it survives, heat, memory, drops.
 4. **vhmon hardening.** Foreground service, battery-saver setup guide per OEM, thermal and battery

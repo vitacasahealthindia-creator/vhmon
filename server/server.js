@@ -8,8 +8,10 @@ const { WebSocketServer } = require('ws');
 const store = require('./store');
 
 const PORT = Number(process.env.PORT || 8080);
-const TURN_URLS = (process.env.TURN_URLS || '').split(',').filter(Boolean); // e.g. turn:turn.example.com:3478?transport=udp
-const TURN_SECRET = process.env.TURN_SECRET || ''; // coturn static-auth-secret (REST API mode)
+// Cloudflare TURN: set these on the host only (Render dashboard). Never commit them.
+const CF_TURN_KEY_ID = process.env.CF_TURN_KEY_ID || '';
+const CF_TURN_API_TOKEN = process.env.CF_TURN_API_TOKEN || '';
+const TURN_TTL_SEC = Number(process.env.TURN_TTL_SEC || 24 * 3600);
 const STUN_URLS = (process.env.STUN_URLS || 'stun:stun.l.google.com:19302').split(',').filter(Boolean);
 const PAIR_CODE_TTL_MS = 10 * 60 * 1000;
 
@@ -51,15 +53,41 @@ app.get('/api/cameras/:id', (req, res) => {
 });
 
 // ---- ICE servers ---------------------------------------------------------
-// coturn "use-auth-secret": username = expiry:label, password = base64(HMAC-SHA1(secret, username)).
-app.get('/api/ice', (_req, res) => {
-  const iceServers = [{ urls: STUN_URLS }];
-  if (TURN_URLS.length && TURN_SECRET) {
-    const username = `${Math.floor(Date.now() / 1000) + 12 * 3600}:monitor`;
-    const credential = crypto.createHmac('sha1', TURN_SECRET).update(username).digest('base64');
-    iceServers.push({ urls: TURN_URLS, username, credential });
+// The server asks Cloudflare for short-lived TURN credentials and hands them out, so the
+// Cloudflare token never reaches a browser or phone. Only paired cameras and their owners
+// may ask, so strangers can't spend our relay bandwidth.
+let turnCache = null; // { iceServers, expires }
+
+async function cloudflareIce() {
+  if (turnCache && turnCache.expires - Date.now() > 0.9 * TURN_TTL_SEC * 1000) return turnCache.iceServers;
+  const r = await fetch(`https://rtc.live.cloudflare.com/v1/turn/keys/${encodeURIComponent(CF_TURN_KEY_ID)}/credentials/generate-ice-servers`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${CF_TURN_API_TOKEN}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ttl: TURN_TTL_SEC }),
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!r.ok) throw new Error(`Cloudflare TURN ${r.status}`);
+  const { iceServers } = await r.json();
+  // Browsers block port 53, and trying it only slows ICE down (Cloudflare's own advice).
+  const list = (Array.isArray(iceServers) ? iceServers : [iceServers]).map((s) => ({
+    ...s, urls: [].concat(s.urls).filter((u) => !/:53(\?|$)/.test(u)),
+  })).filter((s) => s.urls.length);
+  turnCache = { iceServers: list, expires: Date.now() + TURN_TTL_SEC * 1000 };
+  return list;
+}
+
+app.get('/api/ice', async (req, res) => {
+  const id = String(req.query.cameraId || '');
+  const t = req.get('x-token');
+  if (!store.getCamera(id) || !(store.checkOwner(id, t) || store.checkDevice(id, t))) return res.status(401).end();
+  res.set('Cache-Control', 'no-store');
+  if (!CF_TURN_KEY_ID || !CF_TURN_API_TOKEN) return res.json({ iceServers: [{ urls: STUN_URLS }], relay: false });
+  try {
+    res.json({ iceServers: await cloudflareIce(), relay: true });
+  } catch (e) {
+    console.error('TURN credentials failed:', e.message); // never log the token
+    res.json({ iceServers: [{ urls: STUN_URLS }], relay: false });
   }
-  res.json({ iceServers });
 });
 
 app.get('/healthz', (_req, res) => res.send('ok'));
@@ -134,4 +162,4 @@ setInterval(() => {
 
 setInterval(() => { const now = Date.now(); for (const [c, e] of pairCodes) if (e.expires < now) pairCodes.delete(c); }, 60000);
 
-server.listen(PORT, () => console.log(`monitor server on http://localhost:${PORT}`));
+server.listen(PORT, () => console.log(`monitor server on http://localhost:${PORT} (TURN: ${CF_TURN_KEY_ID && CF_TURN_API_TOKEN ? 'Cloudflare' : 'off, STUN only'})`));

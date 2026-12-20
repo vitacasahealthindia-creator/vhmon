@@ -69,7 +69,7 @@ function connectWs() {
 async function onSignal(viewerId, d) {
   if (d.sdp?.type === 'offer') {
     dropPeer(viewerId); // a new offer means the viewer rebuilt its connection
-    const { iceServers } = await fetch('/api/ice').then((r) => r.json());
+    const { iceServers } = await fetch(`/api/ice?cameraId=${device.cameraId}`, { headers: { 'x-token': device.deviceToken } }).then((r) => r.json());
     const pc = new RTCPeerConnection({ iceServers });
     const audio = new Audio(); audio.autoplay = true;
     peers.set(viewerId, { pc, audio });

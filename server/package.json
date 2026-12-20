@@ -3,7 +3,8 @@
   "version": "1.0.0",
   "description": "",
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "dev": "node --env-file-if-exists=../.env server.js"
   },
   "keywords": [],
   "author": "",
@@ -12,5 +13,8 @@
     "express": "^5.3.0",
     "ws": "^8.23.4"
   },
-  "private": true
+  "private": true,
+  "engines": {
+    "node": ">=20"
+  }
 }

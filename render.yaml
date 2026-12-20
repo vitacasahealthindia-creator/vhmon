@@ -1,0 +1,20 @@
+# Render Blueprint for vhmon: one Node service that serves the web app (web/) and /ws signaling.
+# Secrets are NOT in this file. Variables marked `sync: false` are entered in the Render
+# dashboard when the Blueprint is created (or later under Environment).
+services:
+  - type: web
+    name: vhmon
+    runtime: node
+    plan: starter
+    region: singapore          # closest Render region to India
+    buildCommand: npm ci --prefix server
+    startCommand: node server/server.js
+    healthCheckPath: /healthz
+    autoDeploy: true
+    envVars:
+      - key: NODE_VERSION
+        value: "22"
+      - key: CF_TURN_KEY_ID
+        sync: false
+      - key: CF_TURN_API_TOKEN
+        sync: false
