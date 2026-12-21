@@ -1,3 +1,5 @@
+/* `hidden` must always win over display rules below (e.g. the off panel's display:flex). */
+[hidden] { display:none !important; }
 :root { --bg:#0f1720; --card:#18232f; --fg:#e8eef4; --muted:#8a9aab; --accent:#4cc38a; --danger:#e5484d; }
 * { box-sizing: border-box; }
 body { margin:0; font:16px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; background:var(--bg); color:var(--fg);
