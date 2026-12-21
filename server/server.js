@@ -327,7 +327,8 @@ const isLang = (l) => l === undefined || (typeof l === 'string' && /^[a-z]{2,3}(
 const COMMANDS = {
   camera:  (v) => typeof v === 'boolean',              // on / off
   flip:    (v) => v === undefined || v === null,
-  torch:   (v) => typeof v === 'boolean',              // flashlight / night light
+  torch:   (v) => typeof v === 'boolean',              // back light (LED) / night light
+  frontLight: (v) => typeof v === 'boolean',           // front LED, or the screen as a light
   ring:    (v) => typeof v === 'boolean',              // start / stop a loud ring
   vibrate: (v) => v === undefined || v === null,
   volume:  (v) => Number.isInteger(v) && v >= 0 && v <= 100, // talk-back loudness, %
@@ -436,6 +437,7 @@ function pickState(s) {
   const b = (x) => x === true;
   return {
     streaming: b(s.streaming), fullControl: b(s.fullControl), torch: b(s.torch), ringing: b(s.ringing),
+    frontLight: b(s.frontLight), frontLed: b(s.frontLed),
     hasTorch: b(s.hasTorch), facing: s.facing === 'front' ? 'front' : 'back',
     volume: Number.isInteger(s.volume) ? Math.max(0, Math.min(100, s.volume)) : null,
     quality: s.quality === '720p' ? '720p' : '480p',

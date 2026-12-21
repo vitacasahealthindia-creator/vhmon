@@ -74,7 +74,8 @@ class TorchCamera(private val ctx: Context, back: Boolean, torch: Boolean, priva
 
     override fun dispose() { /* nothing beyond stopCapture */ }
 
-    fun flip() = post { back = !back; if (running) { close(); open() } }
+    /** Switch to the other camera; [torchOnNewSide] = whether that camera's LED should be on. */
+    fun flip(torchOnNewSide: Boolean) = post { back = !back; torch = torchOnNewSide; if (running) { close(); open() } }
 
     fun setTorch(on: Boolean) = post { torch = on; if (running) repeat() }
 

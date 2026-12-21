@@ -52,6 +52,15 @@
 
         <receiver android:name=".AlarmReceiver" android:exported="false" />
 
+        <activity
+            android:name=".ScreenLightActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:taskAffinity="app.vhmon.light" />
+
         <receiver
             android:name=".AdminReceiver"
             android:exported="true"

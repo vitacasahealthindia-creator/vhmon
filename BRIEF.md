@@ -30,7 +30,10 @@ v1 turns that phone into a camera that the caregiver can watch live, from anywhe
 - `/` public home page (what vhmon does, use cases, how it works, privacy) with Sign in / Create account.
 - `/login`, `/signup`; any number of users. `/<handle>` is each user's bookmarkable home: their devices as a
   YouTube-style grid (16:9 tile, status chip, battery, ⋮ menu per device: watch, watch policy, edit, pair a new
-  phone, copy link, delete). `/<handle>/<device>` is the device page. `/account` has account details,
+  phone, copy link, delete). Tiles play live (muted) by themselves when the device is watching or its camera is
+  on; ▶ on a tile turns the camera on and plays it in place; each tile has 🔄 flip, 🔦 back light and 💡 front light
+  (front LED, or the phone's screen as a white light; both lights can be on together). `/<handle>/<device>` is
+  the device page. `/account` has account details,
   sign out and **delete account** (all data). A bookmarked private link signs in first, then returns to it.
 
 ### Accounts, camera URLs, personas

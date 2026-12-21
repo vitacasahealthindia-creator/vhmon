@@ -94,7 +94,9 @@ class Streamer(private val ctx: Context, private var device: Device, private val
     private var streaming = false
     private var startedBy: String? = null // "phone" | "remote"
     private var back = true
-    private var torch = false
+    // Lights from the web: back LED, and front (front LED if the phone has one, else the screen as a light).
+    private var backLight = false
+    private var frontLight = false
     private var quality = "480p"
     private var autoOff: ScheduledFuture<*>? = null
 
@@ -160,7 +162,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
         stopMedia()
         actions.release()
         announcer.release()
-        if (torch) setTorchStandby(false)
+        backLight = false; frontLight = false; applyLights()
         factory?.dispose(); factory = null
         adm?.release(); adm = null
         exec.shutdown() // delayed tasks still run, see `stopped` checks; new posts are dropped
@@ -213,11 +215,11 @@ class Streamer(private val ctx: Context, private var device: Device, private val
         val f = factory ?: return
         if (streaming) { if (by == "phone") startedBy = "phone"; autoOff?.cancel(false); sendState(); return }
         try {
-            if (torch) setTorchStandby(false) // the camera takes over the flash
+            setLed(if (back) ledBack else ledFront, false) // the camera about to open takes over its own flash
             setupAudioRouting()
             val helper = SurfaceTextureHelper.create("vhmon-capture", egl.eglBaseContext).also { surfaceHelper = it }
             val src = f.createVideoSource(false).also { videoSource = it }
-            val cam = TorchCamera(ctx, back, torch) { msg -> post { Log.w(TAG, msg); setStatus(msg, Kind.BAD); stopMedia() } }
+            val cam = TorchCamera(ctx, back, lightFor(back)) { msg -> post { Log.w(TAG, msg); setStatus(msg, Kind.BAD); stopMedia() } }
             camera = cam
             cam.initialize(helper, ctx, src.capturerObserver)
             val (w, h) = size(quality)
@@ -256,38 +258,48 @@ class Streamer(private val ctx: Context, private var device: Device, private val
         val was = streaming
         streaming = false; startedBy = null
         if (was) { resetAudioRouting(); Log.i(TAG, "camera off") }
-        if (torch && !stopped) setTorchStandby(true) // keep the night light on without video
+        if (!stopped) applyLights() // keep the lights on without video
         if (!stopped) { sendState(); updateViewers() }
     }
 
     private fun flip() {
         back = !back
-        camera?.flip()
+        camera?.flip(lightFor(back))
+        sendState()
+        // The side that just closed can now use its LED in torch mode again.
+        exec.schedule({ if (!stopped) applyLights() }, 1200, TimeUnit.MILLISECONDS)
+    }
+
+    private val cm by lazy { ctx.getSystemService(Context.CAMERA_SERVICE) as CameraManager }
+    private fun ledFacing(facing: Int) = runCatching {
+        cm.cameraIdList.firstOrNull { val c = cm.getCameraCharacteristics(it)
+            c.get(CameraCharacteristics.LENS_FACING) == facing && c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true }
+    }.getOrNull()
+    private val ledBack by lazy { ledFacing(CameraMetadata.LENS_FACING_BACK) }
+    private val ledFront by lazy { ledFacing(CameraMetadata.LENS_FACING_FRONT) }
+
+    /** Should the camera facing [isBack] have its LED on? (Front without an LED uses the screen instead.) */
+    private fun lightFor(isBack: Boolean) = if (isBack) backLight else frontLight && ledFront != null
+
+    private fun setLed(id: String?, on: Boolean) {
+        if (id == null) return
+        runCatching { cm.setTorchMode(id, on) }.onFailure { Log.w(TAG, "torch $id: ${it.message}") } // busy while its camera streams
+    }
+
+    /** Put every light in the state the web asked for, whichever camera is streaming. */
+    private fun applyLights() {
+        val open = if (streaming && camera != null) back else null // which side's camera is open (it controls its own LED)
+        camera?.setTorch(lightFor(back))
+        if (open != true) setLed(ledBack, backLight)
+        if (open != false) setLed(ledFront, frontLight && ledFront != null)
+        if (ledFront == null && ScreenLight.on != frontLight) ScreenLight.set(ctx, frontLight)
+    }
+
+    private fun setLight(isBack: Boolean, on: Boolean) {
+        if (isBack) backLight = on else frontLight = on
+        applyLights()
         sendState()
     }
-
-    private fun setTorch(on: Boolean) {
-        torch = on
-        if (streaming) camera?.setTorch(on) else setTorchStandby(on)
-        sendState()
-    }
-
-    /** Flashlight while the camera is off: CameraManager's torch mode needs no open camera. */
-    private fun setTorchStandby(on: Boolean) {
-        val cm = ctx.getSystemService(Context.CAMERA_SERVICE) as CameraManager
-        val id = backCameraWithFlash(cm) ?: return
-        runCatching { cm.setTorchMode(id, on) }.onFailure { Log.w(TAG, "torch: ${it.message}") }
-    }
-
-    private fun backCameraWithFlash(cm: CameraManager) = cm.cameraIdList.firstOrNull {
-        val c = cm.getCameraCharacteristics(it)
-        c.get(CameraCharacteristics.LENS_FACING) == CameraMetadata.LENS_FACING_BACK && c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
-    }
-
-    private val torchAvailable by lazy {
-        runCatching { backCameraWithFlash(ctx.getSystemService(Context.CAMERA_SERVICE) as CameraManager) != null }.getOrDefault(false)
-    }
-    private fun hasTorch(): Boolean = if (streaming && camera != null) camera!!.hasTorch || (back && torchAvailable) else torchAvailable
 
     private fun setQuality(q: String) {
         quality = q
@@ -342,7 +354,8 @@ class Streamer(private val ctx: Context, private var device: Device, private val
         when (name) {
             "camera" -> if (value == true) startMedia("remote") else if (watching) sendState() /* policy keeps it on */ else stopMedia()
             "flip" -> flip()
-            "torch" -> setTorch(value == true)
+            "torch" -> setLight(isBack = true, on = value == true)
+            "frontLight" -> setLight(isBack = false, on = value == true)
             "ring" -> actions.ring(value == true)
             "vibrate" -> actions.vibrate()
             "volume" -> { (value as? Number)?.let { actions.volume = it.toInt() }; sendState() }
@@ -368,7 +381,8 @@ class Streamer(private val ctx: Context, private var device: Device, private val
 
     private fun stateJson() = JSONObject()
         .put("streaming", streaming).put("fullControl", device.fullControl)
-        .put("torch", torch).put("hasTorch", hasTorch()).put("ringing", actions.ringing)
+        .put("torch", backLight).put("hasTorch", ledBack != null).put("frontLight", frontLight).put("frontLed", ledFront != null)
+        .put("ringing", actions.ringing)
         .put("facing", if (back) "back" else "front").put("volume", actions.volume)
         .put("quality", quality).put("startedBy", startedBy ?: JSONObject.NULL)
         .put("name", device.name).put("personaIcon", device.personaIcon).put("personaName", device.personaName)

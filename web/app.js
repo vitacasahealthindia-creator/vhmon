@@ -1,7 +1,7 @@
 // vhmon web app: sign-in, cameras per account (/<handle>/<slug>), personas, live view, talk-back, local recording.
 const $ = (id) => document.getElementById(id);
 const VIEWS = ['loading', 'landingView', 'authView', 'handleView', 'listView', 'accountView', 'liveView', 'notFoundView'];
-const show = (id) => { for (const v of VIEWS) $(v).hidden = v !== id; window.scrollTo(0, 0); };
+const show = (id) => { if (id !== 'listView') closeTiles(); for (const v of VIEWS) $(v).hidden = v !== id; window.scrollTo(0, 0); };
 const wsUrl = (q) => `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?${new URLSearchParams(q)}`;
 document.querySelectorAll('.origin').forEach((e) => { e.textContent = location.host; });
 
@@ -129,34 +129,151 @@ $('handleForm').onsubmit = async (e) => {
   catch (err) { $('handleMsg').textContent = err.message; }
 };
 
-// ---------- My devices: YouTube-style grid ----------
+// ---------- My devices: YouTube-style grid with live tiles ----------
 let cams = [];
+const tiles = new Map(); // cameraId -> { li, cam, live: TileLive }
+
 async function renderList() {
   try { cams = await api('/api/cameras'); } catch (err) { $('emptyMsg').textContent = err.message; return; }
   $('emptyMsg').hidden = cams.length > 0;
-  $('camList').replaceChildren(...cams.map((c) => {
-    const li = document.createElement('li');
-    li.className = 'tile';
-    const p = c.phone;
-    const status = !c.paired ? ['NOT PAIRED', 'off'] : !c.online ? ['OFFLINE', 'off'] : c.streaming ? ['● LIVE', 'live'] : ['STANDBY', 'standby'];
-    li.innerHTML = `<a class="thumb"><span class="big"></span><span class="play">▶</span>
-        <span class="chip tl ${status[1]}">${status[0]}</span><span class="chip tr" hidden></span><span class="chip br" hidden></span></a>
-      <div class="meta"><span class="avatar"></span><div class="info"><b></b><small class="l1"></small><small class="l2"></small></div>
-        <button class="dots" aria-label="Device menu" title="Configure this device">⋮</button></div>`;
-    const thumb = li.querySelector('.thumb');
-    thumb.href = c.url;
-    li.querySelector('.big').textContent = c.persona.icon;
-    li.querySelector('.avatar').textContent = c.persona.icon;
-    li.querySelector('b').textContent = c.name;
-    if (c.openAlerts) Object.assign(li.querySelector('.chip.tr'), { hidden: false, textContent: `🚨 ${c.openAlerts}` });
-    if (p) Object.assign(li.querySelector('.chip.br'), { hidden: false, textContent: `🔋${p.battery}%${p.charging ? '⚡' : ''}` });
-    li.querySelector('.l1').textContent = [c.persona.name, c.policy?.mode === 'watch' ? '👁 watching' : null].filter(Boolean).join(' · ') || c.url;
-    li.querySelector('.l2').textContent = !c.paired ? 'Pair a phone to start'
-      : c.online ? `${NETWORK[p?.network] || 'online'}${p ? ` · ${Math.round(p.tempC)}°C` : ''}`
-      : p ? `last seen ${ago(Date.now() - p.at)}` : 'offline';
-    li.querySelector('.dots').onclick = (e) => { e.stopPropagation(); openMenu(e.currentTarget, c); };
-    return li;
-  }));
+  const ids = new Set(cams.map((c) => c.cameraId));
+  for (const [id, t] of tiles) if (!ids.has(id)) { t.live.close(); t.li.remove(); tiles.delete(id); }
+  cams.forEach((c, i) => {
+    let t = tiles.get(c.cameraId);
+    if (!t) { t = makeTile(c); tiles.set(c.cameraId, t); }
+    t.cam = c; t.live.cam = c;
+    if ($('camList').children[i] !== t.li) $('camList').insertBefore(t.li, $('camList').children[i] || null);
+    fillTile(t);
+  });
+}
+function closeTiles() { for (const t of tiles.values()) { t.live.close(); t.li.remove(); } tiles.clear(); }
+
+function makeTile(c) {
+  const li = document.createElement('li');
+  li.className = 'tile';
+  li.innerHTML = `<div class="thumb" role="link" tabindex="0">
+      <video muted playsinline autoplay></video><span class="big"></span>
+      <button class="play" title="Turn the camera on here">▶</button>
+      <span class="chip tl"></span><span class="chip tr" hidden></span><span class="chip br" hidden></span>
+      <div class="tile-ctl" hidden>
+        <button data-c="flip" title="Flip camera">🔄</button>
+        <button data-c="back" title="Back light">🔦</button>
+        <button data-c="front" title="Front light">💡</button>
+      </div>
+    </div>
+    <div class="meta"><span class="avatar"></span><div class="info"><b></b><small class="l1"></small><small class="l2"></small></div>
+      <button class="dots" aria-label="Device menu" title="Configure this device">⋮</button></div>`;
+  const t = { li, cam: c };
+  t.live = new TileLive(c, li);
+  const thumb = li.querySelector('.thumb');
+  // Live: open the device page. Not live: ▶ turns the camera on right here.
+  thumb.onclick = (e) => {
+    if (e.target.closest('.tile-ctl') || e.target.closest('.play')) return;
+    if (t.live.isLive()) go(t.cam.url); else if (!t.live.online) go(t.cam.url);
+  };
+  li.querySelector('.play').onclick = (e) => { e.stopPropagation(); t.live.turnOn(); };
+  li.querySelector('.tile-ctl').onclick = (e) => {
+    e.stopPropagation();
+    const c2 = e.target.closest('[data-c]')?.dataset.c; const st = t.live.state || {};
+    if (c2 === 'flip') t.live.command('flip');
+    if (c2 === 'back') t.live.command('torch', !st.torch);
+    if (c2 === 'front') t.live.command('frontLight', !st.frontLight);
+  };
+  li.querySelector('.dots').onclick = (e) => { e.stopPropagation(); openMenu(e.currentTarget, t.cam); };
+  return t;
+}
+
+function fillTile(t) {
+  const { li, cam: c } = t, p = c.phone;
+  li.querySelector('.big').textContent = c.persona.icon;
+  li.querySelector('.avatar').textContent = c.persona.icon;
+  li.querySelector('b').textContent = c.name;
+  Object.assign(li.querySelector('.chip.tr'), { hidden: !c.openAlerts, textContent: `🚨 ${c.openAlerts}` });
+  const bat = t.live.battery ?? p;
+  Object.assign(li.querySelector('.chip.br'), { hidden: !bat, textContent: bat ? `🔋${bat.battery}%${bat.charging ? '⚡' : ''}` : '' });
+  li.querySelector('.l1').textContent = [c.persona.name, c.policy?.mode === 'watch' ? '👁 watching' : null].filter(Boolean).join(' · ') || c.url;
+  li.querySelector('.l2').textContent = !c.paired ? 'Pair a phone to start'
+    : c.online ? `${NETWORK[p?.network] || 'online'}${p ? ` · ${Math.round(p.tempC)}°C` : ''}`
+    : p ? `last seen ${ago(Date.now() - p.at)}` : 'offline';
+  t.live.render();
+}
+
+/** A small live viewer per tile: its own signaling socket, muted video, and quick controls. */
+class TileLive {
+  constructor(cam, li) {
+    Object.assign(this, { cam, li, video: li.querySelector('video'), ws: null, pc: null, state: null, online: cam.online,
+      closed: false, retry: 0, starting: false, connected: false, turningOn: false, battery: null });
+    if (cam.paired) this.connect();
+  }
+  isLive() { return this.online && (this.state ? this.state.streaming : true); }
+  connect() {
+    const sock = (this.ws = new WebSocket(wsUrl({ role: 'viewer', cameraId: this.cam.cameraId })));
+    sock.onopen = async () => sock.send(JSON.stringify({ type: 'auth', token: await token() }));
+    sock.onmessage = async (ev) => {
+      if (this.ws !== sock) return;
+      const m = JSON.parse(ev.data);
+      if (m.type === 'hello' || m.type === 'camera-status') { this.retry = 0; this.online = m.online; this.state = m.state || null; this.apply(); }
+      else if (m.type === 'camera-state') { this.state = m.state; if (m.state.streaming) this.turningOn = false; this.apply(); }
+      else if (m.type === 'camera-info' && m.info?.battery !== undefined) { this.battery = { battery: m.info.battery, charging: m.info.charging }; fillTile(tiles.get(this.cam.cameraId) || { li: this.li, cam: this.cam, live: this }); }
+      else if (m.type === 'alert') { this.cam.openAlerts = (this.cam.openAlerts || 0) + 1; fillTile(tiles.get(this.cam.cameraId)); beep(); }
+      else if (m.type === 'signal' && this.pc) {
+        const d = m.data;
+        if (d.sdp) await this.pc.setRemoteDescription(d.sdp).catch(() => {});
+        else if (d.candidate) await this.pc.addIceCandidate(d.candidate).catch(() => {});
+      }
+    };
+    sock.onclose = (ev) => {
+      if (this.closed || this.ws !== sock) return;
+      this.teardown(); this.online = false; this.render();
+      if (ev.code === 4401 || ev.code === 4404) return;
+      setTimeout(() => this.ws === sock && !this.closed && this.connect(), Math.min(1000 * 2 ** this.retry++, 15000));
+    };
+  }
+  apply() {
+    if (this.isLive()) { if (!this.pc && !this.starting) this.start(); } else this.teardown();
+    this.render();
+  }
+  async start() {
+    this.starting = true;
+    let iceServers;
+    try { ({ iceServers } = await api(`/api/ice?cameraId=${this.cam.cameraId}`)); } catch { this.starting = false; return; }
+    this.starting = false;
+    if (this.closed || !this.isLive() || this.pc) return;
+    const pc = (this.pc = new RTCPeerConnection({ iceServers }));
+    pc.addTransceiver('video', { direction: 'recvonly' });
+    pc.addTransceiver('audio', { direction: 'recvonly' }); // tiles are muted; sound and Talk are on the device page
+    const stream = new MediaStream();
+    pc.ontrack = (e) => { stream.addTrack(e.track); this.video.srcObject = stream; };
+    pc.onicecandidate = (e) => e.candidate && this.ws?.send(JSON.stringify({ type: 'signal', data: { candidate: e.candidate } }));
+    pc.onconnectionstatechange = () => {
+      if (this.pc !== pc) return;
+      this.connected = pc.connectionState === 'connected';
+      if (pc.connectionState === 'failed') setTimeout(() => { if (this.pc === pc) { this.teardown(); this.apply(); } }, 1500);
+      this.render();
+    };
+    await pc.setLocalDescription(await pc.createOffer());
+    this.ws.send(JSON.stringify({ type: 'signal', data: { sdp: pc.localDescription } }));
+  }
+  teardown() { this.pc?.close(); this.pc = null; this.connected = false; this.video.srcObject = null; }
+  command(name, value) { this.ws?.readyState === 1 && this.ws.send(JSON.stringify({ type: 'command', name, value })); }
+  turnOn() { if (!this.online) return; this.turningOn = true; this.command('camera', true); this.render(); }
+  close() { this.closed = true; this.teardown(); this.ws?.close(); this.ws = null; }
+  render() {
+    const li = this.li, s = this.state || {}, live = this.isLive(), paired = this.cam.paired;
+    const status = !paired ? ['NOT PAIRED', 'off'] : !this.online ? ['OFFLINE', 'off']
+      : live ? (this.connected ? ['● LIVE', 'live'] : ['CONNECTING…', 'standby'])
+      : this.turningOn ? ['STARTING…', 'standby'] : ['STANDBY', 'standby'];
+    const chip = li.querySelector('.chip.tl'); chip.textContent = status[0]; chip.className = `chip tl ${status[1]}`;
+    li.classList.toggle('is-live', live && this.connected);
+    li.querySelector('.play').hidden = !paired || !this.online || live || this.turningOn;
+    li.querySelector('.tile-ctl').hidden = !paired || !this.online;
+    const ctl = li.querySelector('.tile-ctl');
+    ctl.querySelector('[data-c=flip]').disabled = !live;
+    ctl.querySelector('[data-c=back]').classList.toggle('active', !!s.torch);
+    ctl.querySelector('[data-c=back]').disabled = s.hasTorch === false;
+    ctl.querySelector('[data-c=front]').classList.toggle('active', !!s.frontLight);
+    ctl.querySelector('[data-c=front]').title = s.frontLed ? 'Front light' : 'Front light (phone screen)';
+  }
 }
 
 // ---------- ⋮ menu: configure one device ----------
@@ -379,7 +496,10 @@ function applyState() {
   $('torchBtn').disabled = !s.hasTorch; // works with the camera off too (night light)
   $('torchBtn').title = s.hasTorch ? '' : 'This phone has no flashlight on this camera';
   $('torchBtn').classList.toggle('active', s.torch);
-  $('torchBtn').textContent = s.torch ? '🔦 Light on' : '🔦 Light';
+  $('torchBtn').textContent = s.torch ? '🔦 Back light on' : '🔦 Back light';
+  $('frontLightBtn').classList.toggle('active', !!s.frontLight);
+  $('frontLightBtn').textContent = s.frontLight ? '💡 Front light on' : '💡 Front light';
+  $('frontLightBtn').title = s.frontLed ? 'Front LED' : 'No front LED: the phone screen becomes a white light';
   $('ringBtn').classList.toggle('active', s.ringing);
   $('ringBtn').textContent = s.ringing ? '🔕 Stop ring' : '🔔 Ring';
   $('flipBtn').disabled = !streaming;
@@ -463,6 +583,7 @@ $('camOnBtn').onclick = () => { $('camOnBtn').disabled = true; $('offHint').text
 $('camOffBtn').onclick = () => command('camera', false);
 $('flipBtn').onclick = () => command('flip');
 $('torchBtn').onclick = () => command('torch', !camState?.torch);
+$('frontLightBtn').onclick = () => command('frontLight', !camState?.frontLight);
 $('ringBtn').onclick = () => command('ring', !camState?.ringing);
 $('vibrateBtn').onclick = () => command('vibrate');
 $('volume').onchange = () => command('volume', Number($('volume').value));
