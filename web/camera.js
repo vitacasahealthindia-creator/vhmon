@@ -51,7 +51,11 @@ $('flipBtn').onclick = async () => {
 
 function connectWs() {
   ws = new WebSocket(wsUrl({ role: 'camera', cameraId: device.cameraId, token: device.deviceToken }));
-  ws.onopen = () => { wsRetry = 0; setState('Online', 'ok'); };
+  ws.onopen = () => {
+    wsRetry = 0; setState('Online', 'ok');
+    // This test page only streams while open; it has no remote control (vhmon does).
+    ws.send(JSON.stringify({ type: 'state', state: { streaming: true, fullControl: false, hasTorch: false, facing: facing === 'user' ? 'front' : 'back', quality: '480p', startedBy: 'phone' } }));
+  };
   ws.onmessage = async (ev) => {
     const msg = JSON.parse(ev.data);
     if (msg.type === 'viewer-left') dropPeer(msg.viewerId);

@@ -59,7 +59,7 @@ API (browser sends `Authorization: Bearer <Supabase access token>`):
 |---|---|
 | `GET /api/config` | Supabase URL + publishable key + personas (public) |
 | `GET /api/me` · `PUT /api/me/handle {handle}` | account; handle is set once |
-| `GET /api/cameras` · `POST /api/cameras {name, slug?, persona:{type,name}}` | list / add (returns a `pairCode`) |
+| `GET /api/cameras` · `POST /api/cameras {name, slug?, persona:{type,name}}` | list (with `online`, `streaming`, `phone:{battery, charging, tempC, network, at}`) / add (returns a `pairCode`) |
 | `GET /api/cameras/by-path/:handle/:slug` · `GET/PATCH/DELETE /api/cameras/:id` | one camera |
 | `POST /api/cameras/:id/pair-code` | new code to pair or re-pair a phone |
 
@@ -78,7 +78,18 @@ closed with 4401).
 - camera → server: `{type:'signal', to, data}`
 - camera → server: `{type:'status', info}` about once a minute and when a viewer joins (phone health:
   `tempC, maxTempC, battery, charging, pssMb, maxPssMb, availMb, thermal, uptimeMin, wsDrops, peerFails, device`)
-- server → viewer: `{type:'camera-info', info}` (the camera's latest `status`)
+- server → viewer: `{type:'camera-info', info, at}` (the camera's latest `status`; also sent on join). `info` may
+  include `network` and `location {lat, lng, accuracyM, ageMin}`. Kept in server memory only, never stored.
+- camera → server: `{type:'state', state:{streaming, fullControl, torch, hasTorch, ringing, facing, volume, quality,
+  startedBy}}` whenever it changes. The server relays it as `{type:'camera-state', state}`; `hello` and
+  `camera-status` carry the last one (`null` = an older phone: treat online as streaming). The phone's
+  `fullControl` is written to the account.
+- viewer → server: `{type:'command', name, value}` with `camera` true/false, `flip`, `torch` true/false, `ring`
+  true/false, `vibrate`, `volume` 0–100, `quality` '480p'/'720p'. Forwarded to the phone as
+  `{type:'command', name, value, from}` only if the account and the phone both allow full control; otherwise
+  the viewer gets `{type:'command-error', name, error}`.
+- server → camera: `{type:'config', name, persona, settings, fullControl}` on connect and after the owner edits the camera.
+- The viewer offers only while `state.streaming` is true. vhmon ignores offers while its camera is off.
 - The viewer always makes the offer (video recvonly, audio sendrecv). The camera answers and adds its tracks.
 - Close codes: 4401 unauthorized (or the phone was re-paired / camera deleted), 4404 camera deleted (viewer),
   4409 camera opened on another device.

@@ -15,11 +15,20 @@ import org.webrtc.PeerConnection
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-/** A paired camera: what /api/pair returned, plus which server it belongs to. */
-data class Device(val server: String, val cameraId: String, val name: String, val deviceToken: String) {
+/**
+ * A paired camera: what /api/pair returned, plus which server it belongs to.
+ * [fullControl] is the consent given on this phone; the phone is the source of truth for it.
+ */
+data class Device(
+    val server: String, val cameraId: String, val name: String, val deviceToken: String,
+    val fullControl: Boolean = false, val personaIcon: String = "📷", val personaName: String = "",
+    val settings: String = "{}", // JSON from the account (talkVolume, chime, nightLight)
+) {
     fun save(ctx: Context) = prefs(ctx).edit()
         .putString("server", server).putString("cameraId", cameraId)
-        .putString("name", name).putString("deviceToken", deviceToken).apply()
+        .putString("name", name).putString("deviceToken", deviceToken)
+        .putBoolean("fullControl", fullControl).putString("personaIcon", personaIcon)
+        .putString("personaName", personaName).putString("settings", settings).apply()
 
     companion object {
         private fun prefs(ctx: Context) = ctx.getSharedPreferences("vhmon", Context.MODE_PRIVATE)
@@ -30,10 +39,19 @@ data class Device(val server: String, val cameraId: String, val name: String, va
                 p.getString("cameraId", null) ?: return null,
                 p.getString("name", null) ?: "Camera",
                 p.getString("deviceToken", null) ?: return null,
+                p.getBoolean("fullControl", false),
+                p.getString("personaIcon", null) ?: "📷",
+                p.getString("personaName", null) ?: "",
+                p.getString("settings", null) ?: "{}",
             )
         }
         fun clear(ctx: Context) = prefs(ctx).edit().clear().apply()
         fun lastServer(ctx: Context) = prefs(ctx).getString("lastServer", null)
+        /** Settings already applied to the phone (so a reconnect doesn't reset a volume changed remotely). */
+        fun appliedSettings(ctx: Context) = prefs(ctx).getString("appliedSettings", null)
+        fun setAppliedSettings(ctx: Context, s: String) = prefs(ctx).edit().putString("appliedSettings", s).apply()
+        fun setupDone(ctx: Context) = prefs(ctx).getBoolean("setupDone", false)
+        fun setSetupDone(ctx: Context) = prefs(ctx).edit().putBoolean("setupDone", true).apply()
         fun rememberServer(ctx: Context, s: String) = prefs(ctx).edit().putString("lastServer", s).apply()
     }
 }
@@ -54,13 +72,18 @@ class Api(server: String) {
     }
 
     /** Blocking: call off the main thread. Throws IOException with a message fit for the user. */
-    fun pair(code: String): Device {
+    fun pair(code: String, fullControl: Boolean): Device {
         val req = Request.Builder().url("$base/api/pair")
-            .post(JSONObject().put("code", code).toString().toRequestBody(JSON)).build()
+            .post(JSONObject().put("code", code).put("fullControl", fullControl).toString().toRequestBody(JSON)).build()
         http.newCall(req).execute().use { r ->
             val body = JSONObject(r.body?.string().orEmpty().ifEmpty { "{}" })
             if (!r.isSuccessful) throw IOException(body.optString("error", "Pairing failed (${r.code})"))
-            return Device(base, body.getString("cameraId"), body.optString("name", "Camera"), body.getString("deviceToken"))
+            val persona = body.optJSONObject("persona") ?: JSONObject()
+            return Device(
+                base, body.getString("cameraId"), body.optString("name", "Camera"), body.getString("deviceToken"),
+                body.optBoolean("fullControl", fullControl), persona.optString("icon", "📷"), persona.optString("name", ""),
+                (body.optJSONObject("settings") ?: JSONObject()).toString(),
+            )
         }
     }
 

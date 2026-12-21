@@ -193,11 +193,15 @@ async function getCamera(cameraId, { fresh = false } = {}) {
   return cam;
 }
 const forgetCamera = (cameraId) => camCache.delete(cameraId);
+async function setFullControl(cameraId, value) {
+  must(await sb.from('cameras').update({ full_control: !!value }).eq('id', cameraId).select('id'));
+  forgetCamera(cameraId);
+}
 const checkDevice = (cam, token) => !!cam && safeEq(cam.device_token_hash, token && hash(token));
 
 module.exports = {
   configured, keyProblem, PUBLISHABLE_KEY, SUPABASE_URL, PERSONAS, UserError,
   userFromToken, getProfile, setHandle,
   listCameras, getOwnedCamera, getCameraByPath, createCamera, updateCamera, deleteCamera, publicCamera,
-  newPairCode, redeemPairCode, getCamera, forgetCamera, checkDevice,
+  newPairCode, redeemPairCode, getCamera, forgetCamera, setFullControl, checkDevice,
 };

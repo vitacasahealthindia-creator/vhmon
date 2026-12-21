@@ -1,9 +1,11 @@
 package app.vhmon
 
 import android.content.Context
+import android.hardware.camera2.CameraCharacteristics
+import android.hardware.camera2.CameraManager
+import android.hardware.camera2.CameraMetadata
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
-import android.media.ToneGenerator
 import android.os.Build
 import android.util.Log
 import okhttp3.Response
@@ -12,10 +14,6 @@ import okhttp3.WebSocketListener
 import org.json.JSONObject
 import org.webrtc.AudioSource
 import org.webrtc.AudioTrack
-import org.webrtc.Camera1Enumerator
-import org.webrtc.Camera2Enumerator
-import org.webrtc.CameraEnumerator
-import org.webrtc.CameraVideoCapturer
 import org.webrtc.DataChannel
 import org.webrtc.DefaultVideoDecoderFactory
 import org.webrtc.DefaultVideoEncoderFactory
@@ -29,43 +27,40 @@ import org.webrtc.RtpReceiver
 import org.webrtc.SdpObserver
 import org.webrtc.SessionDescription
 import org.webrtc.SurfaceTextureHelper
+import org.webrtc.VideoSink
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import org.webrtc.audio.JavaAudioDeviceModule
+import java.util.concurrent.CopyOnWriteArraySet
 import java.util.concurrent.Executors
 import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 
 /**
- * The camera side of the protocol in README.md, the same as web/camera.js:
- * connect to /ws as `camera`, answer each viewer's offer with our video + audio, and play
- * the viewer's talk-back audio through the speaker.
+ * The camera side of the protocol in README.md. It stays connected to the server all the time
+ * (standby, camera off) and turns the camera on when started on the phone or, with full control,
+ * from the web. Answers each viewer's offer with video + audio and plays talk-back.
  *
  * All state lives on one thread ([exec]). WebRTC and OkHttp callbacks only post to it,
  * which also avoids libwebrtc's deadlock when a PeerConnection is closed from its own callback.
  */
-class Streamer(
-    private val ctx: Context,
-    private val device: Device,
-    private val egl: EglBase,
-    private val ui: Listener,
-) {
+class Streamer(private val ctx: Context, private var device: Device, private val egl: EglBase) {
     interface Listener {
-        fun onState(text: String, kind: Kind)
-        fun onViewers(watching: Int)
-        fun onHealth(line: String)
-        /** Called once the camera runs. Remove your sink before calling [stop]. */
-        fun onVideoTrack(track: VideoTrack)
-        /** The server refused us (pairing revoked / opened elsewhere). Streaming has stopped. */
-        fun onFatal(text: String)
+        fun onState(text: String, kind: Kind) {}
+        fun onViewers(watching: Int) {}
+        fun onHealth(line: String) {}
+        /** Camera on/off, consent, torch… changed. */
+        fun onCameraState(state: JSONObject) {}
+        /** The server refused us (pairing revoked / camera deleted / opened elsewhere). */
+        fun onFatal(text: String) {}
     }
     enum class Kind { NEUTRAL, OK, BAD }
 
     private companion object {
         const val TAG = "vhmon"
-        const val MAX_VIDEO_BPS = 600_000 // same cap as web/camera.js: keeps relayed sessions cheap
-        const val WIDTH = 640; const val HEIGHT = 480; const val FPS = 15
+        const val AUTO_OFF_MS = 2 * 60_000L // camera started from the web turns off 2 min after the last viewer leaves
         @Volatile var webrtcReady = false
+        fun bitrateFor(q: String) = if (q == "720p") 1_200_000 else 600_000
     }
 
     private class Peer(val pc: PeerConnection) {
@@ -77,16 +72,27 @@ class Streamer(
     private val exec = Executors.newSingleThreadScheduledExecutor { Thread(it, "vhmon-streamer") }
     private val api = Api(device.server)
     val health = Health(ctx)
+    private val listeners = CopyOnWriteArraySet<Listener>()
     private val audio = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private val actions = PhoneActions(ctx) { post { sendState() } }
 
     private var factory: PeerConnectionFactory? = null
     private var adm: JavaAudioDeviceModule? = null
-    private var capturer: CameraVideoCapturer? = null
+
+    // Media: only while the camera is on.
+    private var camera: TorchCamera? = null
     private var surfaceHelper: SurfaceTextureHelper? = null
     private var videoSource: VideoSource? = null
     private var audioSource: AudioSource? = null
     private var videoTrack: VideoTrack? = null
     private var audioTrack: AudioTrack? = null
+    private val previews = mutableSetOf<VideoSink>()
+    private var streaming = false
+    private var startedBy: String? = null // "phone" | "remote"
+    private var back = true
+    private var torch = false
+    private var quality = "480p"
+    private var autoOff: ScheduledFuture<*>? = null
 
     private var ws: WebSocket? = null
     private var online = false
@@ -94,6 +100,16 @@ class Streamer(
     private var stopped = false
     private var statusTask: ScheduledFuture<*>? = null
     private val peers = HashMap<String, Peer>() // viewerId -> peer
+    private val viewersWaiting = mutableSetOf<String>() // on the socket, maybe not watching yet
+
+    @Volatile var lastState: JSONObject? = null; private set
+    @Volatile var lastHealth: String = ""; private set
+    @Volatile var lastStatus: Pair<String, Kind> = "Starting…" to Kind.NEUTRAL; private set
+    @Volatile var watching = 0; private set
+
+    fun addListener(l: Listener) { listeners.add(l) }
+    fun removeListener(l: Listener) { listeners.remove(l) }
+    private fun each(f: (Listener) -> Unit) = listeners.forEach { runCatching { f(it) } }
 
     /** Run on the streamer thread. Late callbacks after stop() are dropped instead of crashing. */
     private fun post(task: () -> Unit) {
@@ -102,40 +118,25 @@ class Streamer(
 
     // ---------------------------------------------------------------- lifecycle
 
+    /** Connect and wait in standby (camera off). */
     fun start() = post {
         try {
             if (!webrtcReady) {
                 PeerConnectionFactory.initialize(PeerConnectionFactory.InitializationOptions.builder(ctx.applicationContext).createInitializationOptions())
                 webrtcReady = true
             }
-            setupAudioRouting()
             adm = JavaAudioDeviceModule.builder(ctx)
                 .setUseHardwareAcousticEchoCanceler(true)
                 .setUseHardwareNoiseSuppressor(false) // keep quiet sounds: breathing, a whimper
                 .createAudioDeviceModule()
-            val f = PeerConnectionFactory.builder()
+            factory = PeerConnectionFactory.builder()
                 .setAudioDeviceModule(adm)
                 .setVideoEncoderFactory(DefaultVideoEncoderFactory(egl.eglBaseContext, true, false))
                 .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
                 .createPeerConnectionFactory()
-            factory = f
-
-            val cap = createCapturer() ?: return@post fatal("No camera found")
-            capturer = cap
-            surfaceHelper = SurfaceTextureHelper.create("vhmon-capture", egl.eglBaseContext)
-            videoSource = f.createVideoSource(false).also { cap.initialize(surfaceHelper, ctx, it.capturerObserver) }
-            cap.startCapture(WIDTH, HEIGHT, FPS)
-            videoTrack = f.createVideoTrack("video", videoSource).also { ui.onVideoTrack(it) }
-
-            val ac = MediaConstraints().apply {
-                mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
-                mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "false"))
-                mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
-            }
-            audioSource = f.createAudioSource(ac)
-            audioTrack = f.createAudioTrack("audio", audioSource)
-
+            applySettings(device.settings)
             statusTask = exec.scheduleWithFixedDelay({ reportHealth() }, 5, 60, TimeUnit.SECONDS)
+            sendState()
             connectWs()
         } catch (t: Throwable) {
             Log.e(TAG, "start failed", t)
@@ -143,38 +144,133 @@ class Streamer(
         }
     }
 
-    /** Stops everything and releases the camera. Safe to call more than once. */
-    fun stop() {
-        post {
-            if (stopped) return@post
-            stopped = true
-            statusTask?.cancel(false)
-            ws?.close(1000, "stopped"); ws = null
-            peers.keys.toList().forEach { dropPeer(it) }
-            runCatching { capturer?.stopCapture() }
-            capturer?.dispose(); capturer = null
-            videoTrack?.dispose(); videoTrack = null
-            audioTrack?.dispose(); audioTrack = null
-            videoSource?.dispose(); videoSource = null
-            audioSource?.dispose(); audioSource = null
-            surfaceHelper?.dispose(); surfaceHelper = null
-            factory?.dispose(); factory = null
-            adm?.release(); adm = null
-            resetAudioRouting()
-            exec.shutdown() // delayed tasks still run, see `stopped` checks; new posts are dropped
+    /** Disconnects and releases everything. Safe to call more than once. */
+    fun stop() = post {
+        if (stopped) return@post
+        stopped = true
+        statusTask?.cancel(false)
+        ws?.close(1000, "stopped"); ws = null
+        stopMedia()
+        actions.release()
+        if (torch) setTorchStandby(false)
+        factory?.dispose(); factory = null
+        adm?.release(); adm = null
+        exec.shutdown() // delayed tasks still run, see `stopped` checks; new posts are dropped
+    }
+
+    /** Camera on/off from the phone itself (always allowed). */
+    fun setCamera(on: Boolean) = post { if (on) startMedia("phone") else stopMedia() }
+    fun flipCamera() = post { flip() }
+
+    /** The consent switch on the phone. Off = the web can only watch while the phone streams. */
+    fun setFullControl(on: Boolean) = post {
+        device = device.copy(fullControl = on).also { it.save(ctx) }
+        if (!on && streaming && startedBy == "remote") stopMedia() // don't leave a remotely started camera running
+        if (!on) actions.ring(false)
+        sendState()
+    }
+
+    fun addPreview(sink: VideoSink) = post { previews.add(sink); videoTrack?.addSink(sink) }
+    fun removePreview(sink: VideoSink) = post { previews.remove(sink); videoTrack?.removeSink(sink) }
+
+    // ---------------------------------------------------------------- camera
+
+    private fun startMedia(by: String) {
+        val f = factory ?: return
+        if (streaming) { if (by == "phone") startedBy = "phone"; autoOff?.cancel(false); sendState(); return }
+        try {
+            if (torch) setTorchStandby(false) // the camera takes over the flash
+            setupAudioRouting()
+            val helper = SurfaceTextureHelper.create("vhmon-capture", egl.eglBaseContext).also { surfaceHelper = it }
+            val src = f.createVideoSource(false).also { videoSource = it }
+            val cam = TorchCamera(ctx, back, torch) { msg -> post { Log.w(TAG, msg); setStatus(msg, Kind.BAD); stopMedia() } }
+            camera = cam
+            cam.initialize(helper, ctx, src.capturerObserver)
+            val (w, h) = size(quality)
+            cam.startCapture(w, h, 15)
+            videoTrack = f.createVideoTrack("video", src).also { t -> previews.forEach { t.addSink(it) } }
+            val ac = MediaConstraints().apply {
+                mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
+                mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "false"))
+                mandatory.add(MediaConstraints.KeyValuePair("googAutoGainControl", "true"))
+            }
+            audioSource = f.createAudioSource(ac)
+            audioTrack = f.createAudioTrack("audio", audioSource)
+            streaming = true; startedBy = by
+            actions.chime(soft = settingsSoftChime()) // privacy: the room hears that video started
+            Log.i(TAG, "camera on (by $by)")
+            if (by == "remote") scheduleAutoOff()
+            sendState(); reportHealth()
+        } catch (t: Throwable) {
+            Log.e(TAG, "camera start failed", t)
+            stopMedia()
+            setStatus("Camera failed: ${t.message}", Kind.BAD)
         }
     }
 
-    fun flipCamera() = post { capturer?.switchCamera(null) }
+    private fun stopMedia() {
+        autoOff?.cancel(false); autoOff = null
+        peers.keys.toList().forEach { dropPeer(it) }
+        videoTrack?.let { t -> previews.forEach { t.removeSink(it) } }
+        runCatching { camera?.stopCapture() }
+        camera?.dispose(); camera = null
+        videoTrack?.dispose(); videoTrack = null
+        audioTrack?.dispose(); audioTrack = null
+        videoSource?.dispose(); videoSource = null
+        audioSource?.dispose(); audioSource = null
+        surfaceHelper?.dispose(); surfaceHelper = null
+        val was = streaming
+        streaming = false; startedBy = null
+        if (was) { resetAudioRouting(); Log.i(TAG, "camera off") }
+        if (torch && !stopped) setTorchStandby(true) // keep the night light on without video
+        if (!stopped) { sendState(); updateViewers() }
+    }
 
-    // ---------------------------------------------------------------- camera + audio
+    private fun flip() {
+        back = !back
+        camera?.flip()
+        sendState()
+    }
 
-    private fun createCapturer(): CameraVideoCapturer? {
-        // Camera2 per the brief; some old phones only have a "legacy" Camera2 that misbehaves, so fall back to Camera1.
-        val e: CameraEnumerator = if (Camera2Enumerator.isSupported(ctx)) Camera2Enumerator(ctx) else Camera1Enumerator(true)
-        val names = e.deviceNames
-        val name = names.firstOrNull { e.isBackFacing(it) } ?: names.firstOrNull() ?: return null
-        return e.createCapturer(name, null)
+    private fun setTorch(on: Boolean) {
+        torch = on
+        if (streaming) camera?.setTorch(on) else setTorchStandby(on)
+        sendState()
+    }
+
+    /** Flashlight while the camera is off: CameraManager's torch mode needs no open camera. */
+    private fun setTorchStandby(on: Boolean) {
+        val cm = ctx.getSystemService(Context.CAMERA_SERVICE) as CameraManager
+        val id = backCameraWithFlash(cm) ?: return
+        runCatching { cm.setTorchMode(id, on) }.onFailure { Log.w(TAG, "torch: ${it.message}") }
+    }
+
+    private fun backCameraWithFlash(cm: CameraManager) = cm.cameraIdList.firstOrNull {
+        val c = cm.getCameraCharacteristics(it)
+        c.get(CameraCharacteristics.LENS_FACING) == CameraMetadata.LENS_FACING_BACK && c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+    }
+
+    private val torchAvailable by lazy {
+        runCatching { backCameraWithFlash(ctx.getSystemService(Context.CAMERA_SERVICE) as CameraManager) != null }.getOrDefault(false)
+    }
+    private fun hasTorch(): Boolean = if (streaming && camera != null) camera!!.hasTorch || (back && torchAvailable) else torchAvailable
+
+    private fun setQuality(q: String) {
+        quality = q
+        val (w, h) = size(q)
+        camera?.changeCaptureFormat(w, h, 15)
+        peers.values.forEach { capVideoBitrate(it.pc) }
+        sendState()
+    }
+
+    private fun size(q: String) = if (q == "720p") 1280 to 720 else 640 to 480
+
+    private fun scheduleAutoOff() {
+        autoOff?.cancel(false); autoOff = null
+        if (!streaming || startedBy != "remote" || viewersWaiting.isNotEmpty()) return
+        autoOff = exec.schedule({
+            if (streaming && startedBy == "remote" && viewersWaiting.isEmpty()) { Log.i(TAG, "auto-off: nobody watching"); stopMedia() }
+        }, AUTO_OFF_MS, TimeUnit.MILLISECONDS)
     }
 
     /** Talk-back must come out of the loudspeaker, not the earpiece. */
@@ -187,9 +283,6 @@ class Streamer(
         } else {
             audio.isSpeakerphoneOn = true
         }
-        // Loud enough to hear across a room.
-        val max = audio.getStreamMaxVolume(AudioManager.STREAM_VOICE_CALL)
-        audio.setStreamVolume(AudioManager.STREAM_VOICE_CALL, (max * 0.8).toInt().coerceAtLeast(1), 0)
     }
 
     @Suppress("DEPRECATION")
@@ -198,26 +291,62 @@ class Streamer(
         audio.mode = AudioManager.MODE_NORMAL
     }
 
-    /** Audible cue so people in the room know someone started watching (privacy). */
-    private fun chime() {
-        runCatching {
-            val tg = ToneGenerator(AudioManager.STREAM_VOICE_CALL, 70)
-            tg.startTone(ToneGenerator.TONE_PROP_BEEP2, 400)
-            exec.schedule({ tg.release() }, 1, TimeUnit.SECONDS)
+    // ---------------------------------------------------------------- settings from the account
+
+    private fun applySettings(json: String) {
+        if (json == Device.appliedSettings(ctx)) return // keep a volume the user changed since
+        val s = runCatching { JSONObject(json) }.getOrNull() ?: return
+        if (s.has("talkVolume")) actions.volume = s.optInt("talkVolume", 80)
+        Device.setAppliedSettings(ctx, json)
+    }
+    private fun settingsSoftChime() = runCatching { JSONObject(device.settings).optString("chime") == "soft" }.getOrDefault(false)
+
+    // ---------------------------------------------------------------- remote commands
+
+    private fun onCommand(name: String, value: Any?) {
+        // The server checked consent too; the phone has the final say.
+        if (!device.fullControl) { Log.w(TAG, "ignored command $name: full control is off"); sendState(); return }
+        Log.i(TAG, "command $name=$value")
+        when (name) {
+            "camera" -> if (value == true) startMedia("remote") else stopMedia()
+            "flip" -> flip()
+            "torch" -> setTorch(value == true)
+            "ring" -> actions.ring(value == true)
+            "vibrate" -> actions.vibrate()
+            "volume" -> { (value as? Number)?.let { actions.volume = it.toInt() }; sendState() }
+            "quality" -> if (value == "480p" || value == "720p") setQuality(value as String)
         }
     }
+
+    private fun stateJson() = JSONObject()
+        .put("streaming", streaming).put("fullControl", device.fullControl)
+        .put("torch", torch).put("hasTorch", hasTorch()).put("ringing", actions.ringing)
+        .put("facing", if (back) "back" else "front").put("volume", actions.volume)
+        .put("quality", quality).put("startedBy", startedBy ?: JSONObject.NULL)
+        .put("name", device.name).put("personaIcon", device.personaIcon).put("personaName", device.personaName)
+
+    private fun sendState() {
+        if (stopped) return
+        val s = stateJson()
+        lastState = s
+        each { it.onCameraState(s) }
+        send(JSONObject().put("type", "state").put("state", s))
+    }
+
+    private fun setStatus(text: String, kind: Kind) { lastStatus = text to kind; each { it.onState(text, kind) } }
 
     // ---------------------------------------------------------------- signaling
 
     private fun connectWs() {
         if (stopped) return
-        ui.onState(if (wsRetry == 0) "Connecting…" else "Reconnecting…", Kind.NEUTRAL)
+        setStatus(if (wsRetry == 0) "Connecting…" else "Reconnecting…", Kind.NEUTRAL)
         val req = okhttp3.Request.Builder().url(api.wsUrl(device)).build()
         ws = Api.http.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) = post {
                 if (ws !== webSocket) return@post
                 wsRetry = 0; online = true
-                ui.onState("Online", Kind.OK)
+                setStatus("Online", Kind.OK)
+                sendState()
                 reportHealth()
             }
             override fun onMessage(webSocket: WebSocket, text: String) = post {
@@ -238,14 +367,15 @@ class Streamer(
         if (ws !== socket || stopped) return
         val wasOnline = online
         ws = null; online = false
+        viewersWaiting.clear()
         peers.keys.toList().forEach { dropPeer(it) }
         when (code) {
-            4401 -> return fatal("Pairing revoked. Pair this phone again.")
+            4401 -> return fatal("Pairing revoked or camera deleted. Pair this phone again.")
             4409 -> return fatal("This camera was opened on another phone.")
         }
         if (wasOnline) health.wsDrops++ // count lost connections, not failed retries
         val delay = minOf(1000L shl minOf(wsRetry++, 4), 15_000L) // 1, 2, 4, 8, 15 s
-        ui.onState("Reconnecting…", Kind.NEUTRAL)
+        setStatus("Reconnecting…", Kind.NEUTRAL)
         exec.schedule({ connectWs() }, delay, TimeUnit.MILLISECONDS)
     }
 
@@ -253,8 +383,10 @@ class Streamer(
 
     private fun onMessage(msg: JSONObject) {
         when (msg.optString("type")) {
-            "viewer-joined" -> reportHealth() // let the new viewer see phone health right away
-            "viewer-left" -> dropPeer(msg.getString("viewerId"))
+            "config" -> onConfig(msg)
+            "viewer-joined" -> { viewersWaiting.add(msg.getString("viewerId")); autoOff?.cancel(false); reportHealth(); sendState() }
+            "viewer-left" -> { val id = msg.getString("viewerId"); viewersWaiting.remove(id); dropPeer(id); scheduleAutoOff() }
+            "command" -> onCommand(msg.optString("name"), msg.opt("value").takeIf { it != JSONObject.NULL })
             "signal" -> {
                 val from = msg.getString("from")
                 val d = msg.getJSONObject("data")
@@ -267,10 +399,21 @@ class Streamer(
         }
     }
 
+    /** Name, persona and settings from the account (sent on connect and after edits in the web app). */
+    private fun onConfig(m: JSONObject) {
+        val persona = m.optJSONObject("persona") ?: JSONObject()
+        val settings = (m.optJSONObject("settings") ?: JSONObject()).toString()
+        device = device.copy(name = m.optString("name", device.name), personaIcon = persona.optString("icon", device.personaIcon),
+            personaName = persona.optString("name", device.personaName), settings = settings).also { it.save(ctx) }
+        applySettings(settings)
+        sendState()
+    }
+
     // ---------------------------------------------------------------- peers
 
     /** The viewer always offers (video recvonly, audio sendrecv). We answer and attach our tracks. */
     private fun onOffer(viewerId: String, sdp: String) {
+        if (!streaming) { Log.i(TAG, "offer while camera is off: ignored"); sendState(); return }
         dropPeer(viewerId) // a new offer means the viewer rebuilt its connection
         val token = Any()
         pendingOffers[viewerId] = token
@@ -283,7 +426,7 @@ class Streamer(
     private fun createPeer(viewerId: String, offerSdp: String, ice: List<PeerConnection.IceServer>) {
         pendingOffers.remove(viewerId)
         val f = factory ?: return
-        if (stopped) return
+        if (stopped || !streaming) return
         val cfg = PeerConnection.RTCConfiguration(ice).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             bundlePolicy = PeerConnection.BundlePolicy.MAXBUNDLE
@@ -300,7 +443,7 @@ class Streamer(
                 if (peers[viewerId] !== peer) return@post
                 Log.i(TAG, "viewer ${viewerId.take(8)}: $s")
                 when (s) {
-                    PeerConnection.PeerConnectionState.CONNECTED -> if (!peer.connected) { peer.connected = true; chime() }
+                    PeerConnection.PeerConnectionState.CONNECTED -> if (!peer.connected) { peer.connected = true; actions.chime(settingsSoftChime()) }
                     PeerConnection.PeerConnectionState.FAILED -> { health.peerFails++; dropPeer(viewerId) }
                     PeerConnection.PeerConnectionState.CLOSED -> dropPeer(viewerId)
                     else -> {}
@@ -353,7 +496,7 @@ class Streamer(
     private fun capVideoBitrate(pc: PeerConnection) {
         val sender = pc.senders.firstOrNull { it.track()?.kind() == "video" } ?: return
         val p = sender.parameters
-        p.encodings.forEach { it.maxBitrateBps = MAX_VIDEO_BPS }
+        p.encodings.forEach { it.maxBitrateBps = bitrateFor(quality) }
         sender.parameters = p
     }
 
@@ -364,7 +507,7 @@ class Streamer(
         updateViewers()
     }
 
-    private fun updateViewers() = ui.onViewers(peers.values.count { it.connected })
+    private fun updateViewers() { watching = peers.values.count { it.connected }; each { it.onViewers(watching) } }
 
     private fun signal(to: String, data: JSONObject) = JSONObject().put("type", "signal").put("to", to).put("data", data)
 
@@ -383,15 +526,16 @@ class Streamer(
 
     private fun reportHealth() {
         if (stopped) return
-        val s = health.snapshot(peers.values.count { it.connected }, online)
-        ui.onHealth(health.line(s))
+        val s = health.snapshot(peers.values.count { it.connected }, online, streaming)
+        lastHealth = health.line(s)
+        each { it.onHealth(lastHealth) }
         health.appendCsv(s)
         Log.i(TAG, "health $s")
         send(JSONObject().put("type", "status").put("info", s))
     }
 
     private fun fatal(text: String) {
-        ui.onState(text, Kind.BAD)
-        ui.onFatal(text)
+        setStatus(text, Kind.BAD)
+        each { it.onFatal(text) }
     }
 }

@@ -109,7 +109,10 @@ async function renderList() {
     li.querySelector('b').textContent = c.name;
     li.querySelector('small').textContent = [c.persona.name, c.url].filter(Boolean).join(' · ');
     const st = li.querySelector('.status');
-    st.textContent = !c.paired ? 'not paired yet' : c.online ? '● online' : 'offline';
+    const p = c.phone, net = p && (NETWORK[p.network] || p.network);
+    st.textContent = !c.paired ? 'not paired yet'
+      : c.online ? `● ${c.streaming ? 'streaming' : c.streaming === false ? 'standby' : 'online'}${p ? ` · 🔋${p.battery}%${p.charging ? '⚡' : ''} · ${net}` : ''}`
+      : `offline${p ? ` · last seen ${ago(Date.now() - p.at)}, 🔋${p.battery}%` : ''}`;
     st.classList.toggle('ok-text', c.online);
     li.querySelector('a').href = c.url;
     return li;
@@ -200,7 +203,8 @@ let ws, pc, current, micTrack, audioSender, wsRetry = 0, closing = false;
 function setState(text, cls = '') { $('liveState').textContent = text; $('liveState').className = `pill ${cls}`; }
 
 function openLive(cam) {
-  current = cam; closing = false; wsRetry = 0;
+  current = cam; closing = false; wsRetry = 0; camOnline = false; camState = null;
+  $('offPanel').hidden = true; $('remote').hidden = true; $('noRemote').hidden = true;
   show('liveView');
   $('liveName').textContent = `${cam.persona.icon} ${cam.name}`;
   document.title = `${cam.name} · vhmon`;
@@ -215,7 +219,7 @@ function closeLive() {
   stopRecording();
   stopTalk();
   pc?.close(); pc = null;
-  $('netStats').textContent = ''; $('camInfo').textContent = '';
+  $('netStats').textContent = ''; $('phonePanel').hidden = true; phoneInfo = null;
   ws?.close(); ws = null;
   $('video').srcObject = null;
   current = null;
@@ -232,9 +236,14 @@ function connectWs() {
     const msg = JSON.parse(ev.data);
     if (msg.type === 'hello' || msg.type === 'camera-status') {
       wsRetry = 0;
-      if (msg.online) startPeer(); else { teardownPeer(); setState(current.paired ? 'Camera offline' : 'Not paired yet', 'bad'); }
+      camOnline = msg.online; camState = msg.state || null;
+      applyState();
+    } else if (msg.type === 'camera-state') {
+      camState = msg.state; applyState();
+    } else if (msg.type === 'command-error') {
+      $('remoteMsg').textContent = msg.error; $('offHint').textContent = msg.error;
     } else if (msg.type === 'camera-info') {
-      showCamInfo(msg.info);
+      showCamInfo(msg.info, msg.at);
     } else if (msg.type === 'signal' && pc) {
       const d = msg.data;
       if (d.sdp) await pc.setRemoteDescription(d.sdp);
@@ -250,6 +259,49 @@ function connectWs() {
   };
 }
 
+// ---------- Camera state + remote control ----------
+let camOnline = false, camState = null;
+// Phones that don't report state yet (older vhmon, the test page) stream whenever they're online.
+const isStreaming = () => camOnline && (camState ? camState.streaming : true);
+
+function applyState() {
+  if (!current) return;
+  const s = camState, streaming = isStreaming(), remote = !!s?.fullControl;
+  if (!camOnline) { teardownPeer(); setState(current.paired ? 'Camera offline' : 'Not paired yet', 'bad'); }
+  else if (!streaming) { teardownPeer(); setState('Camera off'); }
+  else if (!pc) startPeer();
+  $('offPanel').hidden = !camOnline || streaming;
+  $('camOnBtn').hidden = !remote; $('camOnBtn').disabled = false;
+  $('offHint').textContent = remote ? '' : 'Start it on the phone, or allow remote control in vhmon.';
+  $('remote').hidden = !camOnline || !remote;
+  $('noRemote').hidden = !camOnline || !s || remote;
+  if (!s) return;
+  $('camOffBtn').hidden = !streaming;
+  $('torchBtn').disabled = !s.hasTorch || !streaming;
+  $('torchBtn').title = s.hasTorch ? '' : 'This phone has no flashlight on this camera';
+  $('torchBtn').classList.toggle('active', s.torch);
+  $('torchBtn').textContent = s.torch ? '🔦 Light on' : '🔦 Light';
+  $('ringBtn').classList.toggle('active', s.ringing);
+  $('ringBtn').textContent = s.ringing ? '🔕 Stop ring' : '🔔 Ring';
+  $('flipBtn').disabled = !streaming;
+  if (s.volume !== null && document.activeElement !== $('volume')) $('volume').value = s.volume;
+  $('quality').value = s.quality;
+  $('remoteMsg').textContent = s.startedBy === 'remote' ? 'Camera was turned on from here. The phone shows it is streaming.' : '';
+}
+
+function command(name, value) {
+  $('remoteMsg').textContent = '';
+  ws?.readyState === 1 && ws.send(JSON.stringify({ type: 'command', name, value }));
+}
+$('camOnBtn').onclick = () => { $('camOnBtn').disabled = true; $('offHint').textContent = 'Turning the camera on…'; command('camera', true); };
+$('camOffBtn').onclick = () => command('camera', false);
+$('flipBtn').onclick = () => command('flip');
+$('torchBtn').onclick = () => command('torch', !camState?.torch);
+$('ringBtn').onclick = () => command('ring', !camState?.ringing);
+$('vibrateBtn').onclick = () => command('vibrate');
+$('volume').onchange = () => command('volume', Number($('volume').value));
+$('quality').onchange = () => command('quality', $('quality').value);
+
 function teardownPeer() {
   stopRecording();
   if (micTrack) stopTalk();
@@ -257,9 +309,14 @@ function teardownPeer() {
   $('netStats').textContent = '';
 }
 
+let peerStarting = false;
 async function startPeer() {
+  if (peerStarting) return;
   teardownPeer();
-  const { iceServers } = await api(`/api/ice?cameraId=${current.cameraId}`);
+  peerStarting = true;
+  let iceServers;
+  try { ({ iceServers } = await api(`/api/ice?cameraId=${current.cameraId}`)); } finally { peerStarting = false; }
+  if (!current || !isStreaming() || pc) return; // things changed while we waited
   const p = (pc = new RTCPeerConnection({ iceServers }));
   p.addTransceiver('video', { direction: 'recvonly' });
   audioSender = p.addTransceiver('audio', { direction: 'sendrecv' }).sender; // talk-back goes here via replaceTrack
@@ -270,7 +327,7 @@ async function startPeer() {
     if (pc !== p) return;
     const s = p.connectionState;
     if (s === 'connected') setState('Live', 'ok');
-    else if (s === 'failed') { setState('Reconnecting…'); setTimeout(() => pc === p && startPeer(), 1500); }
+    else if (s === 'failed') { setState('Reconnecting…'); setTimeout(() => { if (pc === p && isStreaming()) { pc = null; p.close(); startPeer(); } }, 1500); }
     else if (s === 'disconnected') setState('Weak network…');
   };
   watchStats(p);
@@ -278,14 +335,39 @@ async function startPeer() {
   ws.send(JSON.stringify({ type: 'signal', data: { sdp: p.localDescription } }));
 }
 
-// Phone health sent by vhmon about once a minute (heat, memory, drops) for the overnight test.
-function showCamInfo(i) {
+// Phone status sent by vhmon about once a minute: battery, heat, network, location, memory, drops.
+// The server only passes it on (and remembers the latest in memory); nothing is stored.
+let phoneInfo = null, phoneAt = 0;
+const ago = (ms) => { const m = Math.round(ms / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`; };
+const NETWORK = { wifi: 'Wi-Fi', mobile: 'Mobile data', ethernet: 'Ethernet', none: 'No network', other: 'Other' };
+
+function showCamInfo(i, at = Date.now()) {
   if (!i || typeof i.tempC !== 'number') return;
-  const up = `${Math.floor(i.uptimeMin / 60)}h${String(i.uptimeMin % 60).padStart(2, '0')}m`;
-  const hot = i.tempC >= 42 || i.thermal >= 3 ? ' 🔥' : '';
-  $('camInfo').textContent = `Phone: ${i.tempC.toFixed(1)}°C${hot} (max ${i.maxTempC.toFixed(1)}) · 🔋${i.battery}%${i.charging ? '⚡' : ''} · `
-    + `app ${i.pssMb} MB · up ${up} · drops ${i.wsDrops} · ${i.device || ''}`;
+  phoneInfo = i; phoneAt = at;
+  const up = `${Math.floor(i.uptimeMin / 60)}h ${String(i.uptimeMin % 60).padStart(2, '0')}m`;
+  const hot = i.tempC >= 42 || i.thermal >= 3;
+  const rows = [
+    ['Battery', `${i.battery}%${i.charging ? ' ⚡ charging' : ' — not charging'}`, !i.charging && i.battery < 30],
+    ['Temperature', `${i.tempC.toFixed(1)}°C${hot ? ' 🔥 hot' : ''} (max ${i.maxTempC.toFixed(1)}°C)`, hot],
+    ['Network', NETWORK[i.network] || i.network || '–'],
+  ];
+  if (i.location) {
+    const l = i.location;
+    rows.push(['Location', `<a href="https://www.google.com/maps?q=${l.lat},${l.lng}" target="_blank" rel="noopener">Open in Google Maps</a> <span class="muted">±${l.accuracyM} m, ${l.ageMin < 1 ? 'now' : `${l.ageMin} min old`}</span>`, false, true]);
+  } else rows.push(['Location', '<span class="muted">not shared (allow Location in vhmon setup)</span>', false, true]);
+  rows.push(['Running for', up], ['App memory', `${i.pssMb} MB (max ${i.maxPssMb}), phone free ${i.availMb} MB`],
+    ['Connection drops', String(i.wsDrops)], ['Device', i.device || '–']);
+  const dl = $('phoneFacts');
+  dl.replaceChildren(...rows.flatMap(([k, v, warn, html]) => {
+    const dt = document.createElement('dt'); dt.textContent = k;
+    const dd = document.createElement('dd'); if (html) dd.innerHTML = v; else dd.textContent = v;
+    if (warn) dd.classList.add('bad-text');
+    return [dt, dd];
+  }));
+  $('phonePanel').hidden = false;
+  $('phoneAge').textContent = `updated ${ago(Date.now() - phoneAt)}`;
 }
+setInterval(() => { if (phoneInfo && current) $('phoneAge').textContent = `updated ${ago(Date.now() - phoneAt)}`; }, 30000);
 
 // Connection stats for network testing: direct vs relay (TURN), bitrate, data used.
 function watchStats(p) {

@@ -90,14 +90,37 @@
       <video id="video" playsinline autoplay muted></video>
       <div id="recBadge" class="rec" hidden>● REC <span id="recTime">00:00</span></div>
       <button id="soundBtn" class="overlay">🔇 Tap for sound</button>
+      <div id="offPanel" class="off-panel" hidden>
+        <p id="offText">Camera is off</p>
+        <button id="camOnBtn" hidden>📷 Turn camera on</button>
+        <p id="offHint" class="muted small"></p>
+      </div>
     </div>
     <div class="controls">
       <button id="talkBtn">🎙️ Talk</button>
       <button id="recBtn">⏺ Record</button>
       <button id="fullBtn" class="ghost">⛶</button>
     </div>
+    <div id="remote" class="remote" hidden>
+      <div class="controls wrap">
+        <button id="camOffBtn" class="ghost">⏻ Camera off</button>
+        <button id="flipBtn" class="ghost">🔄 Flip</button>
+        <button id="torchBtn" class="ghost">🔦 Light</button>
+        <button id="ringBtn" class="ghost">🔔 Ring</button>
+        <button id="vibrateBtn" class="ghost">📳 Vibrate</button>
+      </div>
+      <div class="controls wrap">
+        <label class="inline">🔊 Phone speaker <input id="volume" type="range" min="0" max="100" step="10"></label>
+        <label class="inline">Quality <select id="quality"><option value="480p">480p (less data)</option><option value="720p">720p</option></select></label>
+      </div>
+      <p id="remoteMsg" class="muted small"></p>
+    </div>
+    <p id="noRemote" class="muted small" hidden>Remote control is off on the camera phone. Turn it on in vhmon to control the camera from here.</p>
     <p id="netStats" class="muted small mono"></p>
-    <p id="camInfo" class="muted small mono"></p>
+    <div id="phonePanel" class="card phone" hidden>
+      <div class="row-between"><h3>📱 Phone</h3><span id="phoneAge" class="muted small-inline"></span></div>
+      <dl id="phoneFacts"></dl>
+    </div>
     <p class="muted small">Recordings are saved only on this device. Keep this page open while recording.</p>
     <details class="manage">
       <summary>Manage camera</summary>

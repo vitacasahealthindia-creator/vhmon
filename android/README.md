@@ -1,12 +1,20 @@
-# vhmon: Android camera app (step 3: bare app)
+# vhmon: Android camera app (step 5: always-on + remote control)
 
-Pairs with a 6-digit code, streams live video + audio over WebRTC, and plays the viewer's talk-back
-through the loudspeaker. It speaks the same protocol as `web/camera.html` (see the root README).
+Turns an old Android phone into a camera for a vhmon web account. It stays connected in the background
+with the camera **off** (standby) and turns the camera on when started on the phone or, if the phone
+allowed it, from the web. Streams video + audio over WebRTC and plays talk-back on the loudspeaker.
+It speaks the protocol in the root README.
 
-What this bare version does **not** do yet (step 4): foreground service, running with the screen
-off or the app in the background, battery-saver setup per OEM, thermal/battery guards, pause switch, FCM.
-**For now the app must stay open on screen.** It keeps the screen on and dims it after 30 s
-(tap to wake) so the screen doesn't heat the phone all night.
+| Piece | File |
+|---|---|
+| Setup (all permissions up front), pairing with the full-control question, status screen | `MainActivity.kt` |
+| Foreground service: keeps running with the screen off; notification "ready" / "● Streaming" | `VhmonService.kt` |
+| Signaling, camera on/off, viewers, remote commands, state | `Streamer.kt` |
+| Camera2 capture with flashlight, flip, 480p/720p | `TorchCamera.kt` |
+| Ring (even on silent), vibrate, talk-back volume, chime | `PhoneActions.kt` |
+| Phone status: battery, heat, memory, network, location; `health.csv` | `Health.kt` |
+
+Not yet (step 7): per-OEM battery-saver guide, thermal/battery guards, start after reboot, FCM wake-up.
 
 ## Build
 Needs JDK 17 and the Android SDK (Android Studio installs both).
@@ -32,27 +40,49 @@ Or open the `android/` folder in Android Studio and press Run.
   "Install unknown apps" for that app when asked.
 
 ## Use
-1. Viewer (`https://vhmon.onrender.com/`): **+ Add camera** → note the code.
-2. vhmon: type the code → **Pair** → **Start camera** → allow camera and microphone.
-3. The red **● STREAMING · N watching** banner is always visible while streaming, and the phone
-   chimes when a viewer connects (privacy).
-4. The bottom line shows phone health: battery temp (max), battery %, app memory (max), free RAM, uptime,
-   connection drops, failed viewer connections, Android thermal status (0 = none … 3 = severe).
-   Viewers see the same under the video ("Phone: …").
+1. **Setup** (first run): tap **Allow all**. It asks, in order:
+   - camera + microphone (required) and notifications (Android 13+, required)
+   - location (optional: shows where the phone is on the web)
+   - Do Not Disturb access (optional: "Ring" is heard on silent)
+   - "always run in background" (recommended)
+
+   Flashlight and vibration need no permission.
+2. **Pair:** on the web, **+ Add camera** → type the code → **Pair**. vhmon asks **"Give full control to this
+   web account?"** Yes lets the web turn the camera on/off, use the flashlight, ring, vibrate, and change
+   volume and quality. No means the web can only watch while the phone streams.
+3. **Status screen:**
+   - **Start/Stop camera**, **Flip**.
+   - The **Allow full control** switch: turning it off takes effect at once, on the phone and in the account.
+   - **Turn vhmon off**: nobody can see or control the phone.
+   - **Unpair**.
+   - Phone health line.
+4. Leave it plugged in. You can lock the screen or switch apps; vhmon keeps running.
+
+Privacy, whoever starts the camera: a "● Streaming" notification plus a red banner, and a chime when video
+starts and when a viewer connects. A camera turned on from the web turns itself off 2 minutes after the
+last viewer leaves.
 
 Health is also appended every minute to `Android/data/in.vitacasahealth.vhmon/files/health.csv`:
 ```
 adb pull /sdcard/Android/data/in.vitacasahealth.vhmon/files/health.csv
 ```
-It holds only numbers: no video, audio or images.
+It holds only numbers: no video, audio, images or location.
 
-## Tested (emulator, Android 10, 1 GB RAM "LowEnd_A10")
-Pair from the app → Start → headless Chrome viewer goes Live in < 5 s → 480p video at ~365 kbps
-(~148 MB/h, direct) → talk-back audio playout starts on the phone → health line reaches the viewer
-→ server killed for 6 s: vhmon reconnects by itself (1 drop counted) → Stop/Start releases and
-reacquires the camera → pairing survives an app update. Not yet tested on a real phone.
+## Tested (emulator, Android 10, 1 GB RAM "LowEnd_A10"; 29/29 end-to-end checks)
+- Setup's **Allow all** walks through the camera/mic/location prompts, then DND access, then the battery
+  prompt. Continue unlocks when the required items are granted.
+- Pairing asks for full control. With the **screen off**, "Turn camera on" on the web goes Live.
+- The notification switches from ready to Streaming.
+- Ring/stop, vibrate, volume, 720p (720×1280), flip to front, and camera off all work from the web.
+- The phone's switch off → the web loses control, a forced command is refused, and the account is updated.
+  Turning it back on asks again.
+- Start on the phone → the web goes Live.
+- A remote-started camera turned itself off 121 s after the viewer left.
+- Phone status shows on the web: battery, Wi-Fi, and location with a Maps link.
 
-## Overnight test on an old Xiaomi/MIUI phone (BRIEF step 3)
+Not tested yet: the flashlight (the emulator has none), and a real phone overnight.
+
+## Overnight test (BRIEF step 6): Galaxy S9+ and an old Xiaomi/MIUI phone
 Goal: does a bare vhmon last a night (BRIEF risks 1 and 2)? How hot does it get, does memory
 grow, and how often does it drop?
 
@@ -61,10 +91,11 @@ Before
 - [ ] **Night 1: change no battery settings.** This tells us how much step 4 must fight MIUI.
 - [ ] Plug the charger in. Put the phone where it will watch (not on a pillow or blanket: heat).
 - [ ] Wi-Fi on (home Wi-Fi is the normal setup).
-- [ ] Open vhmon → **Start camera**. On a viewer, check it goes Live with sound and talk-back works.
+- [ ] Open vhmon, finish setup and pairing (allow full control). On a viewer, turn the camera on and check
+      Live, sound and Talk. Then **lock the phone's screen**: it must keep streaming.
 - [ ] Worst case for heat: leave one viewer watching all night, e.g. a laptop on the same Wi-Fi
       (direct, so no mobile data or TURN cost). If you can't, open the viewer a few times during the night.
-- [ ] Leave vhmon open on screen. Don't press Home or Back.
+- [ ] Lock the screen and leave it.
 
 Morning
 - [ ] Is vhmon still on screen and **Online**? If not, what's showing (home screen, "app stopped", phone rebooted)?

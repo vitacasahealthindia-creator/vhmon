@@ -52,7 +52,13 @@ app.put('/api/me/handle', signedIn, route(async (req, res) => {
   res.json(await db.setHandle(req.user.id, req.body?.handle));
 }));
 
-const withStatus = (c, handle) => ({ ...db.publicCamera(c, handle), online: cameraSockets.has(c.id) });
+function withStatus(c, handle) {
+  const last = cameraInfo.get(c.id);
+  const phone = last && {
+    battery: last.info.battery, charging: last.info.charging, tempC: last.info.tempC, network: last.info.network, at: last.at,
+  };
+  return { ...db.publicCamera(c, handle), online: cameraSockets.has(c.id), streaming: cameraState.get(c.id)?.streaming ?? null, phone: phone || null };
+}
 
 app.get('/api/cameras', signedIn, route(async (req, res) => {
   const [profile, cams] = await Promise.all([db.getProfile(req.user.id), db.listCameras(req.user.id)]);
@@ -83,12 +89,14 @@ app.patch('/api/cameras/:id', signedIn, route(async (req, res) => {
   const cam = await db.updateCamera(req.user.id, req.params.id, req.body || {});
   if (!cam) return res.status(404).json({ error: 'Camera not found.' });
   db.forgetCamera(cam.id);
+  send(cameraSockets.get(cam.id), configFor(cam)); // phone picks up the new name, persona and settings
   res.json(withStatus(cam, (await db.getProfile(req.user.id))?.handle));
 }));
 
 app.delete('/api/cameras/:id', signedIn, route(async (req, res) => {
   if (!(await db.deleteCamera(req.user.id, req.params.id))) return res.status(404).json({ error: 'Camera not found.' });
   db.forgetCamera(req.params.id);
+  cameraInfo.delete(req.params.id);
   cameraSockets.get(req.params.id)?.close(4401, 'camera deleted');
   for (const v of viewersOf(req.params.id).values()) v.close(4404, 'camera deleted');
   res.status(204).end();
@@ -106,6 +114,7 @@ app.post('/api/pair', route(async (req, res) => {
   const r = await db.redeemPairCode(req.body?.code, req.body?.fullControl === true);
   if (!r) return res.status(400).json({ error: 'Code is wrong or expired' });
   db.forgetCamera(r.cam.id);
+  cameraInfo.delete(r.cam.id); // the old phone's battery/location must not show for the new one
   cameraSockets.get(r.cam.id)?.close(4401, 'paired to another phone'); // the old phone's token is now invalid
   const pub = db.publicCamera(r.cam);
   res.json({ cameraId: pub.cameraId, name: pub.name, persona: pub.persona, settings: pub.settings, fullControl: pub.fullControl, deviceToken: r.deviceToken });
@@ -238,37 +247,95 @@ function firstMessage(ws, ms) {
   });
 }
 
-function onCamera(ws, cameraId) {
+// Remote control (BRIEF §2): commands the web may send when the phone allowed full control.
+// value checks keep junk away from the phone; the phone checks consent again before obeying.
+const COMMANDS = {
+  camera:  (v) => typeof v === 'boolean',              // on / off
+  flip:    (v) => v === undefined || v === null,
+  torch:   (v) => typeof v === 'boolean',              // flashlight / night light
+  ring:    (v) => typeof v === 'boolean',              // start / stop a loud ring
+  vibrate: (v) => v === undefined || v === null,
+  volume:  (v) => Number.isInteger(v) && v >= 0 && v <= 100, // talk-back loudness, %
+  quality: (v) => v === '480p' || v === '720p',
+};
+const cameraState = new Map(); // cameraId -> last {streaming, torch, ...} reported by the phone
+// Latest phone status (battery, temp, network, location) — memory only, never written to the DB.
+const cameraInfo = new Map(); // cameraId -> { info, at }
+
+const configFor = (cam) => ({ type: 'config', name: cam.name, persona: db.publicCamera(cam).persona, settings: cam.settings, fullControl: cam.full_control });
+
+async function onCamera(ws, cameraId) {
   const old = cameraSockets.get(cameraId);
   if (old) old.close(4409, 'replaced');
   cameraSockets.set(cameraId, ws);
+  cameraState.delete(cameraId); // until the phone reports, viewers treat an online camera as streaming (older apps)
+  // Current name, persona, settings and consent, so the phone stays in sync with the account.
+  db.getCamera(cameraId, { fresh: true }).then((cam) => cam && send(ws, configFor(cam))).catch(() => {});
   // Tell the camera who is already waiting, and tell viewers the camera is up.
   for (const [viewerId, v] of viewersOf(cameraId)) {
-    send(v, { type: 'camera-status', online: true });
+    send(v, { type: 'camera-status', online: true, state: null });
     send(ws, { type: 'viewer-joined', viewerId });
   }
-  ws.on('message', (raw) => {
+  ws.on('message', async (raw) => {
     const msg = parse(raw);
     if (!msg) return;
     if (msg.type === 'signal' && msg.to) send(viewersOf(cameraId).get(msg.to), { type: 'signal', data: msg.data });
-    else if (msg.type === 'status') for (const v of viewersOf(cameraId).values()) send(v, { type: 'camera-info', info: msg.info });
+    else if (msg.type === 'status' && msg.info && typeof msg.info === 'object') {
+      cameraInfo.set(cameraId, { info: msg.info, at: Date.now() });
+      for (const v of viewersOf(cameraId).values()) send(v, { type: 'camera-info', info: msg.info, at: Date.now() });
+    }
+    else if (msg.type === 'state' && msg.state && typeof msg.state === 'object') {
+      const state = pickState(msg.state);
+      cameraState.set(cameraId, state);
+      for (const v of viewersOf(cameraId).values()) send(v, { type: 'camera-state', state });
+      // The phone is the source of truth for consent: keep the account in step with its switch.
+      const cam = await db.getCamera(cameraId).catch(() => null);
+      if (cam && cam.full_control !== state.fullControl) {
+        await db.setFullControl(cameraId, state.fullControl).catch((e) => console.error('setFullControl:', e.message));
+      }
+    }
   });
   ws.on('close', () => {
     if (cameraSockets.get(cameraId) !== ws) return;
     cameraSockets.delete(cameraId);
-    for (const v of viewersOf(cameraId).values()) send(v, { type: 'camera-status', online: false });
+    cameraState.delete(cameraId);
+    for (const v of viewersOf(cameraId).values()) send(v, { type: 'camera-status', online: false, state: null });
   });
+}
+
+// Only known, simple fields are passed on to viewers.
+function pickState(s) {
+  const b = (x) => x === true;
+  return {
+    streaming: b(s.streaming), fullControl: b(s.fullControl), torch: b(s.torch), ringing: b(s.ringing),
+    hasTorch: b(s.hasTorch), facing: s.facing === 'front' ? 'front' : 'back',
+    volume: Number.isInteger(s.volume) ? Math.max(0, Math.min(100, s.volume)) : null,
+    quality: s.quality === '720p' ? '720p' : '480p',
+    startedBy: s.startedBy === 'remote' ? 'remote' : s.startedBy === 'phone' ? 'phone' : null,
+  };
 }
 
 function onViewer(ws, cameraId) {
   const viewerId = crypto.randomUUID();
   if (!viewerSockets.has(cameraId)) viewerSockets.set(cameraId, new Map());
   viewerSockets.get(cameraId).set(viewerId, ws);
-  send(ws, { type: 'hello', viewerId, online: cameraSockets.has(cameraId) });
+  send(ws, { type: 'hello', viewerId, online: cameraSockets.has(cameraId), state: cameraState.get(cameraId) || null });
+  const last = cameraInfo.get(cameraId);
+  if (last) send(ws, { type: 'camera-info', info: last.info, at: last.at });
   send(cameraSockets.get(cameraId), { type: 'viewer-joined', viewerId });
-  ws.on('message', (raw) => {
+  ws.on('message', async (raw) => {
     const msg = parse(raw);
     if (msg?.type === 'signal') send(cameraSockets.get(cameraId), { type: 'signal', from: viewerId, data: msg.data });
+    else if (msg?.type === 'command') {
+      const fail = (error) => send(ws, { type: 'command-error', name: msg.name, error });
+      if (!Object.hasOwn(COMMANDS, msg.name) || !COMMANDS[msg.name](msg.value)) return fail('Unknown command.');
+      const phone = cameraSockets.get(cameraId);
+      if (!phone) return fail('The camera phone is offline.');
+      const cam = await db.getCamera(cameraId).catch(() => null);
+      const allowed = cam?.full_control && cameraState.get(cameraId)?.fullControl !== false;
+      if (!allowed) return fail('Remote control is turned off on the camera phone.');
+      send(phone, { type: 'command', name: msg.name, value: msg.value ?? null, from: viewerId });
+    }
   });
   ws.on('close', () => {
     const m = viewersOf(cameraId);

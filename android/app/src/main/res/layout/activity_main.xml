@@ -6,17 +6,40 @@
     android:background="@color/bg"
     android:fitsSystemWindows="true">
 
-    <!-- Pairing -->
+    <!-- 1. Setup: every permission up front -->
+    <ScrollView
+        android:id="@+id/setupView"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:visibility="gone">
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:padding="20dp">
+            <TextView style="@style/Title" android:text="Set up this phone" />
+            <TextView style="@style/Muted"
+                android:text="vhmon turns this phone into a camera you can watch and control from the web. Allow these once, now:" />
+            <LinearLayout android:id="@+id/permList" android:layout_width="match_parent"
+                android:layout_height="wrap_content" android:orientation="vertical" android:layout_marginTop="8dp" />
+            <Button android:id="@+id/allowAllBtn" style="@style/Btn" android:text="Allow all" />
+            <Button android:id="@+id/setupDoneBtn" style="@style/BtnGhost" android:text="Continue" />
+            <TextView android:id="@+id/setupHint" style="@style/Muted" android:textSize="12sp" />
+        </LinearLayout>
+    </ScrollView>
+
+    <!-- 2. Pairing -->
     <LinearLayout
         android:id="@+id/pairView"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
         android:orientation="vertical"
-        android:padding="20dp">
+        android:padding="20dp"
+        android:visibility="gone">
 
-        <TextView style="@style/Title" android:text="vhmon camera" />
+        <TextView style="@style/Title" android:text="Pair with your account" />
         <TextView style="@style/Muted"
-            android:text="On the viewer, tap + Add camera, then type the 6-digit code here." />
+            android:text="On the web app, tap + Add camera, then type the 6-digit code here." />
 
         <TextView style="@style/Label" android:text="Pairing code" />
         <EditText android:id="@+id/codeInput" style="@style/Input"
@@ -31,7 +54,7 @@
         <TextView android:id="@+id/pairError" style="@style/Muted" android:textColor="@color/danger" />
     </LinearLayout>
 
-    <!-- Camera -->
+    <!-- 3. Camera status -->
     <LinearLayout
         android:id="@+id/camView"
         android:layout_width="match_parent"
@@ -43,24 +66,21 @@
         <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
             android:gravity="center_vertical" android:orientation="horizontal">
             <TextView android:id="@+id/camName" style="@style/Title"
-                android:layout_width="0dp" android:layout_weight="1" />
-            <TextView android:id="@+id/statePill" style="@style/Pill" android:text="Paired" />
+                android:layout_width="0dp" android:layout_weight="1" android:maxLines="1" android:ellipsize="end" />
+            <TextView android:id="@+id/statePill" style="@style/Pill" android:text="…" />
         </LinearLayout>
 
         <!-- Privacy: always visible while streaming so people in the room know. -->
         <TextView android:id="@+id/liveBanner" style="@style/Label"
-            android:text="● STREAMING · 0 watching" android:textColor="@color/danger"
-            android:visibility="gone" />
+            android:text="● STREAMING · 0 watching" android:textColor="@color/danger" />
 
         <FrameLayout android:layout_width="match_parent" android:layout_height="0dp"
             android:layout_weight="1" android:layout_marginTop="8dp" android:background="#000000">
             <org.webrtc.SurfaceViewRenderer android:id="@+id/preview"
                 android:layout_width="match_parent" android:layout_height="match_parent" />
-            <TextView android:id="@+id/dimHint" style="@style/Muted"
+            <TextView android:id="@+id/coverText" style="@style/Muted"
                 android:layout_width="match_parent" android:layout_height="match_parent"
-                android:gravity="center" android:background="#000000"
-                android:text="Streaming. Screen dimmed to save heat and battery.\nTap to wake."
-                android:visibility="gone" />
+                android:gravity="center" android:background="#000000" android:padding="16dp" />
         </FrameLayout>
 
         <TextView android:id="@+id/stats" style="@style/Muted"
@@ -72,10 +92,21 @@
                 android:layout_width="0dp" android:layout_weight="2" android:text="Start camera" />
             <Button android:id="@+id/flipBtn" style="@style/BtnGhost"
                 android:layout_width="0dp" android:layout_weight="1" android:text="Flip" />
+        </LinearLayout>
+
+        <Switch android:id="@+id/remoteSwitch"
+            android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:layout_marginTop="12dp" android:minHeight="48dp"
+            android:textColor="@color/fg"
+            android:text="Allow full control from the web account" />
+
+        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
+            android:orientation="horizontal">
+            <Button android:id="@+id/offBtn" style="@style/BtnGhost"
+                android:layout_width="0dp" android:layout_weight="1" android:text="Turn vhmon off" />
             <Button android:id="@+id/unpairBtn" style="@style/BtnGhost"
                 android:layout_width="0dp" android:layout_weight="1" android:text="Unpair" />
         </LinearLayout>
-        <TextView style="@style/Muted" android:textSize="12sp"
-            android:text="Keep this app open and the phone plugged in. Plays the viewer's voice and chimes when someone starts watching." />
+        <TextView android:id="@+id/footHint" style="@style/Muted" android:textSize="12sp" />
     </LinearLayout>
 </FrameLayout>

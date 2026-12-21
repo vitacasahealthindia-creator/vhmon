@@ -38,6 +38,10 @@ v1 turns that phone into a camera that the caregiver can watch live, from anywhe
   off on the phone at any time. The server and the phone **both** check it before obeying a command.
 - Commands: camera on/off, flip, flashlight (night light), ring (loud, even on silent/DND), vibrate,
   speaker volume, video quality.
+- A camera turned on from the web turns itself off 2 minutes after the last viewer leaves.
+- **Phone status for the owner:** battery, charging, temperature, network (Wi-Fi/mobile), uptime, and the
+  phone's location (only if allowed during setup) with a Google Maps link. Passed through live to the
+  signed-in owner; the server keeps only the latest reading in memory and never stores it.
 - **Not optional, whoever starts the camera:** the phone shows its "streaming" notification and banner
   and plays the chime whenever video starts, so people in the room always know.
 
@@ -65,7 +69,8 @@ WhatsApp, server-side recording, iOS camera app.
   kept running (signaling stays connected, camera opens on command), wake lock, guided battery-optimisation exemption per OEM
   (Xiaomi/Realme/Oppo/Vivo/Samsung), thermal listener that drops resolution/fps and then pauses video
   if the phone overheats, "charge limit" advice for always-plugged phones.
-- **Privacy (DPDP Act 2023):** we store account + camera metadata (name, slug, persona) only. The camera
+- **Privacy (DPDP Act 2023):** we store account + camera metadata (name, slug, persona) only. Phone status
+  and location are relayed live to the owner, never stored. The camera
   phone shows a visible "streaming" indicator and plays a chime when someone connects or the camera is
   switched on remotely, so people in the room know. Remote control needs consent on the phone and can be
   revoked there. Each camera has a "pause camera" switch.
@@ -100,7 +105,8 @@ Region is not a requirement. Pick the one closest to the first users.
    survives deploys.
 5. **vhmon always-on + full remote control.** Setup wizard (all permissions up front, full-control
    consent), foreground service that stays connected with the camera off, own Camera2 capturer;
-   web control panel: camera on/off, flip, flashlight, ring, vibrate, volume, quality.
+   web control panel: camera on/off, flip, flashlight, ring, vibrate, volume, quality; phone status
+   (battery, network, location) on the web.
 6. **Overnight + network test on the real design.** Galaxy S9+ and an old MIUI (Xiaomi) phone,
    screen off, plugged in: survival, heat, memory, drops. Plus `docs/NETWORK-TEST.md`.
 7. **vhmon hardening.** Battery-saver setup guide per OEM, thermal and battery guards, auto-reconnect
