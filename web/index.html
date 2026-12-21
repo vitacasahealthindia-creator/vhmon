@@ -4,7 +4,8 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0f1720">
-  <title>vhmon</title>
+  <title>vhmon — turn an old phone into a baby &amp; patient monitor</title>
+  <meta name="description" content="Turn a spare Android phone into a live camera for a baby, a bed-bound patient or an elder living alone. Watch, talk, get alerts and send spoken reminders from anywhere.">
   <link rel="manifest" href="/manifest.webmanifest">
   <link rel="icon" href="/icon.svg" type="image/svg+xml">
   <link rel="apple-touch-icon" href="/icon.svg">
@@ -13,13 +14,70 @@
 <body>
   <header>
     <h1><a href="/" id="homeLink">vhmon</a></h1>
-    <div id="acct" hidden>
-      <span id="acctHandle" class="muted"></span>
-      <button id="signOutBtn" class="ghost small-btn">Sign out</button>
-    </div>
+    <nav id="navOut" hidden>
+      <a href="/login" class="ghost-link">Sign in</a>
+      <a href="/signup" class="btn small-btn">Create account</a>
+    </nav>
+    <nav id="acct" hidden>
+      <a id="navHome" class="ghost-link">My devices</a>
+      <a href="/account" id="acctHandle" class="ghost-link muted"></a>
+    </nav>
   </header>
 
   <p id="loading" class="muted center">Loading…</p>
+
+  <!-- Public home page -->
+  <main id="landingView" class="landing" hidden>
+    <section class="hero">
+      <h2>Turn an old Android phone into a baby &amp; patient monitor</h2>
+      <p class="lead">Put a spare phone in the room. Watch and listen live from anywhere, talk back, get alerts,
+        and send spoken reminders — from any browser. No new hardware, no monthly camera bill.</p>
+      <div class="cta"><a href="/signup" class="btn">Create a free account</a><a href="/login" class="btn ghost">Sign in</a></div>
+    </section>
+
+    <section>
+      <h3>Who it's for</h3>
+      <div class="usecases">
+        <div class="card"><div class="uc">👶</div><b>A sleeping baby</b><p class="muted">See and hear the nursery from the kitchen or office. Get an alert on crying or loud noise, and soothe with your voice.</p></div>
+        <div class="card"><div class="uc">🛏️</div><b>A bed-bound patient</b><p class="muted">A big "I need help" button, alerts on noise or long stillness, and reminders read aloud — "Take your medicine" at 9.</p></div>
+        <div class="card"><div class="uc">🧓</div><b>An elder living alone</b><p class="muted">Check in from another city or country, ring the phone, send messages in Hindi, see the phone's battery and location.</p></div>
+        <div class="card"><div class="uc">🐾</div><b>A pet at home</b><p class="muted">Peek in during the day, talk to them, and know if there's a lot of noise.</p></div>
+      </div>
+    </section>
+
+    <section>
+      <h3>How it works</h3>
+      <ol class="steps">
+        <li><b>Create your account</b> and pick your handle — your devices live at <span class="mono"><span class="origin"></span>/your-handle</span>.</li>
+        <li><b>Install vhmon</b> on the spare phone, add a device here and type the 6-digit code on the phone.</li>
+        <li><b>Watch from anywhere</b>: every device gets its own bookmarkable link. Control it, set reminders and choose what to watch for.</li>
+      </ol>
+    </section>
+
+    <section>
+      <h3>What you can do</h3>
+      <ul class="features">
+        <li>📺 Live video and sound from anywhere, on Wi-Fi or mobile data</li>
+        <li>🎙️ Talk back through the phone's speaker</li>
+        <li>⏺ Record to <i>your</i> device — nothing is kept on our servers</li>
+        <li>🛡️ Watch policy: loud noise, movement, no movement, help button — analysed on the phone</li>
+        <li>🔔 Alerts on your phone; another family phone can speak or ring too</li>
+        <li>⏰ Reminders and messages shown big and read aloud, in Hindi and other Indian languages</li>
+        <li>🔦 Night light, ring, vibrate, flip camera, quality — all from the web</li>
+        <li>📱 Phone status: battery, temperature, network and location</li>
+      </ul>
+    </section>
+
+    <section class="card privacy">
+      <h3>🔒 Privacy first</h3>
+      <p class="muted">Video goes straight from the phone to you; we never store video, audio or pictures. Watching for
+        noise and movement happens on the phone itself. The phone always shows when its camera is on and chimes when
+        someone starts watching. vhmon is an assistive tool, not a medical device: it can miss events and is not a
+        substitute for care.</p>
+    </section>
+
+    <section class="cta center"><a href="/signup" class="btn">Get started — it's free</a></section>
+  </main>
 
   <!-- Sign in / sign up -->
   <main id="authView" hidden>
@@ -33,7 +91,7 @@
         <button id="authBtn" class="wide">Sign in</button>
       </form>
       <p id="authMsg" class="muted"></p>
-      <p class="muted center"><a href="#" id="authToggle">New here? Create an account</a></p>
+      <p class="muted center"><a href="/signup" id="authToggle">New here? Create an account</a></p>
     </div>
   </main>
 
@@ -41,20 +99,52 @@
   <main id="handleView" hidden>
     <form id="handleForm" class="card narrow">
       <h2>Choose your handle</h2>
-      <p class="muted">Your cameras will live at <b><span class="origin"></span>/<span id="handlePreview">your-handle</span>/…</b>.
-        It can't be changed later.</p>
+      <p class="muted">Your home page will be <b><span class="origin"></span>/<span id="handlePreview">your-handle</span></b>,
+        and each device gets its own link under it. It can't be changed later.</p>
       <label>Handle <input id="handle" required pattern="[a-z0-9][a-z0-9\-]{2,29}" maxlength="30" autocapitalize="none" placeholder="e.g. sharma-family"></label>
       <button class="wide">Continue</button>
       <p id="handleMsg" class="muted bad-text"></p>
     </form>
   </main>
 
-  <!-- Camera list -->
-  <main id="listView" hidden>
-    <div class="row-between"><h2>Your cameras</h2><button id="addBtn">+ Add camera</button></div>
+  <!-- User home: /<handle> — devices as a video grid -->
+  <main id="listView" class="wide-main" hidden>
+    <div class="row-between"><h2>My devices</h2><button id="addBtn">+ Add device</button></div>
     <div class="row-between push-row"><span id="pushStatus" class="muted small-inline"></span><button id="pushBtn" class="ghost small-btn" hidden>🔔 Get alerts on this device</button></div>
-    <ul id="camList" class="cards"></ul>
-    <p id="emptyMsg" class="muted">No cameras yet. Tap <b>+ Add camera</b>, then open vhmon on the old phone and type the code.</p>
+    <ul id="camList" class="tiles"></ul>
+    <p id="emptyMsg" class="muted">No devices yet. Tap <b>+ Add device</b>, then open vhmon on the spare phone and type the code.</p>
+  </main>
+
+  <!-- Per-device ⋮ menu -->
+  <div id="devMenu" class="menu" hidden role="menu">
+    <a data-act="watch" role="menuitem">▶ Watch</a>
+    <a data-act="policy" role="menuitem">🛡️ Watch policy &amp; alerts</a>
+    <a data-act="edit" role="menuitem">✏️ Edit name, persona, link</a>
+    <a data-act="pair" role="menuitem">🔗 Pair a new phone</a>
+    <a data-act="copy" role="menuitem">📋 Copy link</a>
+    <a data-act="delete" role="menuitem" class="danger-text">🗑 Delete device</a>
+  </div>
+
+  <!-- Account settings -->
+  <main id="accountView" hidden>
+    <div class="card narrow">
+      <h2>Account</h2>
+      <dl class="facts">
+        <dt>Email</dt><dd id="acEmail"></dd>
+        <dt>Handle</dt><dd id="acHandle"></dd>
+        <dt>Home page</dt><dd><a id="acHome"></a> <button id="acCopy" class="ghost small-btn">Copy</button></dd>
+        <dt>Devices</dt><dd id="acDevices"></dd>
+      </dl>
+      <p class="muted small-inline">Alerts on this phone or browser: turn them on from <a id="acHome2">My devices</a>.</p>
+      <div class="row"><button id="signOutBtn" class="ghost">Sign out</button></div>
+    </div>
+    <div class="card narrow danger-zone">
+      <h3>Delete account</h3>
+      <p class="muted">Deletes your account, all devices, reminders and alert history. Paired phones are disconnected. This can't be undone.</p>
+      <label>Type your handle to confirm <input id="acConfirm" autocapitalize="none"></label>
+      <div class="row"><button id="acDelete" class="danger" disabled>Delete my account</button></div>
+      <p id="acMsg" class="muted bad-text"></p>
+    </div>
   </main>
 
   <!-- Add / edit camera -->
@@ -87,7 +177,7 @@
       <button id="alertBannerAck" class="small-btn">✓ Acknowledge</button>
     </div>
     <div class="topbar">
-      <a href="/" class="ghost-link">‹ Cameras</a>
+      <a href="/" id="backHome" class="ghost-link">‹ My devices</a>
       <span id="liveName"></span>
       <span id="liveState" class="pill">Connecting…</span>
     </div>
@@ -192,7 +282,7 @@
   </section>
 
   <section id="notFoundView" hidden>
-    <div class="card narrow"><h2>Camera not found</h2><p class="muted">It may have been deleted, or it belongs to another account.</p><a href="/">Back to your cameras</a></div>
+    <div class="card narrow"><h2>Not found</h2><p class="muted">This device or page may have been deleted, or it belongs to another account.</p><a href="/">Go to my devices</a></div>
   </section>
 
   <script src="/vendor/supabase.js"></script>

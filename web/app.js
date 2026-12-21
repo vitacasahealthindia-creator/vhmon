@@ -1,6 +1,7 @@
 // vhmon web app: sign-in, cameras per account (/<handle>/<slug>), personas, live view, talk-back, local recording.
 const $ = (id) => document.getElementById(id);
-const show = (id) => { for (const v of ['loading', 'authView', 'handleView', 'listView', 'liveView', 'notFoundView']) $(v).hidden = v !== id; };
+const VIEWS = ['loading', 'landingView', 'authView', 'handleView', 'listView', 'accountView', 'liveView', 'notFoundView'];
+const show = (id) => { for (const v of VIEWS) $(v).hidden = v !== id; window.scrollTo(0, 0); };
 const wsUrl = (q) => `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?${new URLSearchParams(q)}`;
 document.querySelectorAll('.origin').forEach((e) => { e.textContent = location.host; });
 
@@ -41,24 +42,52 @@ document.addEventListener('click', (e) => {
 
 let routing = Promise.resolve();
 function route() { routing = routing.then(doRoute, doRoute); return routing; }
+// Routes: /  (public home) · /login · /signup · /account · /<handle> (my devices) · /<handle>/<device>
 async function doRoute() {
-  closeLive();
+  closeLive(); hideMenu();
+  const path = location.pathname.replace(/\/+$/, '') || '/';
   const session = (await sb.auth.getSession()).data.session;
-  if (!session) { me = null; $('acct').hidden = true; return show('authView'); }
-  try { me = await api('/api/me'); } catch { return show('authView'); }
-  $('acct').hidden = false; $('acctHandle').textContent = me.handle ? `@${me.handle}` : me.email;
+  me = null;
+  if (session) { try { me = await api('/api/me'); } catch { me = null; } }
+  renderNav();
+  if (!me) {
+    if (path === '/') { document.title = 'vhmon — turn an old phone into a baby & patient monitor'; return show('landingView'); }
+    if (path === '/login' || path === '/signup') { setAuthMode(path === '/signup'); return show('authView'); }
+    // A bookmarked private page: sign in first, then come back to it.
+    sessionStorage.setItem('next', path + location.hash);
+    history.replaceState(null, '', '/login'); setAuthMode(false); return show('authView');
+  }
   if (!me.handle) return show('handleView');
+  const home = `/${me.handle}`;
   document.querySelectorAll('.myHandle').forEach((e) => { e.textContent = me.handle; });
-  const m = location.pathname.match(/^\/([^/]+)\/([^/]+)\/?$/);
+  if (path === '/' || path === '/login' || path === '/signup') {
+    const next = sessionStorage.getItem('next'); sessionStorage.removeItem('next');
+    history.replaceState(null, '', next || home);
+    return doRoute();
+  }
+  if (path === '/account') return renderAccount();
+  const m = path.match(/^\/([^/]+)(?:\/([^/]+))?$/);
+  if (m && !m[2]) {
+    if (m[1].toLowerCase() !== me.handle) return show('notFoundView');
+    document.title = `My devices · vhmon`;
+    show('listView'); renderList(); renderPush();
+    return;
+  }
   if (m) {
     try { openLive(await api(`/api/cameras/by-path/${encodeURIComponent(m[1])}/${encodeURIComponent(m[2])}`)); }
     catch { show('notFoundView'); }
     return;
   }
-  if (location.pathname !== '/') history.replaceState(null, '', '/');
-  show('listView');
-  renderList();
-  renderPush();
+  show('notFoundView');
+}
+
+function renderNav() {
+  $('navOut').hidden = !!me; $('acct').hidden = !me;
+  if (me) {
+    $('navHome').href = me.handle ? `/${me.handle}` : '/';
+    $('acctHandle').textContent = me.handle ? `@${me.handle}` : me.email;
+    $('homeLink').href = me.handle ? `/${me.handle}` : '/';
+  } else $('homeLink').href = '/';
 }
 
 // ---------- Sign in / sign up ----------
@@ -69,9 +98,10 @@ function setAuthMode(up) {
   $('authBtn').textContent = up ? 'Create account' : 'Sign in';
   $('password').autocomplete = up ? 'new-password' : 'current-password';
   $('authToggle').textContent = up ? 'Have an account? Sign in' : 'New here? Create an account';
+  $('authToggle').href = up ? '/login' : '/signup';
   $('authMsg').textContent = '';
 }
-$('authToggle').onclick = (e) => { e.preventDefault(); setAuthMode(!signingUp); };
+
 $('authForm').onsubmit = async (e) => {
   e.preventDefault();
   const email = $('email').value.trim(), password = $('password').value;
@@ -86,7 +116,8 @@ $('authForm').onsubmit = async (e) => {
   $('authBtn').disabled = false;
 };
 $('googleBtn').onclick = async () => {
-  const { error } = await sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.href } });
+  // Come back to /login; the router then continues to the page that was asked for (or the user's home).
+  const { error } = await sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin + '/login' } });
   if (error) $('authMsg').textContent = error.message;
 };
 $('signOutBtn').onclick = async () => { await sb.auth.signOut(); go('/'); };
@@ -94,33 +125,90 @@ $('signOutBtn').onclick = async () => { await sb.auth.signOut(); go('/'); };
 $('handle').oninput = () => { $('handlePreview').textContent = $('handle').value.toLowerCase() || 'your-handle'; };
 $('handleForm').onsubmit = async (e) => {
   e.preventDefault();
-  try { await api('/api/me/handle', { method: 'PUT', body: { handle: $('handle').value.toLowerCase().trim() } }); route(); }
+  try { const r = await api('/api/me/handle', { method: 'PUT', body: { handle: $('handle').value.toLowerCase().trim() } }); go(`/${r.handle}`); }
   catch (err) { $('handleMsg').textContent = err.message; }
 };
 
-// ---------- Camera list ----------
+// ---------- My devices: YouTube-style grid ----------
+let cams = [];
 async function renderList() {
-  let cams;
   try { cams = await api('/api/cameras'); } catch (err) { $('emptyMsg').textContent = err.message; return; }
   $('emptyMsg').hidden = cams.length > 0;
   $('camList').replaceChildren(...cams.map((c) => {
     const li = document.createElement('li');
-    li.innerHTML = '<span class="persona"></span><div class="grow"><b></b><small></small><span class="status"></span></div><a class="btn">Watch</a>';
-    li.querySelector('.persona').textContent = c.persona.icon;
+    li.className = 'tile';
+    const p = c.phone;
+    const status = !c.paired ? ['NOT PAIRED', 'off'] : !c.online ? ['OFFLINE', 'off'] : c.streaming ? ['● LIVE', 'live'] : ['STANDBY', 'standby'];
+    li.innerHTML = `<a class="thumb"><span class="big"></span><span class="play">▶</span>
+        <span class="chip tl ${status[1]}">${status[0]}</span><span class="chip tr" hidden></span><span class="chip br" hidden></span></a>
+      <div class="meta"><span class="avatar"></span><div class="info"><b></b><small class="l1"></small><small class="l2"></small></div>
+        <button class="dots" aria-label="Device menu" title="Configure this device">⋮</button></div>`;
+    const thumb = li.querySelector('.thumb');
+    thumb.href = c.url;
+    li.querySelector('.big').textContent = c.persona.icon;
+    li.querySelector('.avatar').textContent = c.persona.icon;
     li.querySelector('b').textContent = c.name;
-    li.querySelector('small').textContent = [c.persona.name, c.url].filter(Boolean).join(' · ');
-    const st = li.querySelector('.status');
-    const p = c.phone, net = p && (NETWORK[p.network] || p.network);
-    st.textContent = !c.paired ? 'not paired yet'
-      : c.online ? `● ${c.streaming ? 'streaming' : c.streaming === false ? 'standby' : 'online'}${p ? ` · 🔋${p.battery}%${p.charging ? '⚡' : ''} · ${net}` : ''}`
-      : `offline${p ? ` · last seen ${ago(Date.now() - p.at)}, 🔋${p.battery}%` : ''}`;
-    st.classList.toggle('ok-text', c.online);
-    li.querySelector('a').href = c.url;
-    if (c.policy?.mode === 'watch') li.querySelector('b').insertAdjacentHTML('beforeend', ' <span class="muted small-inline">👁 watching</span>');
-    if (c.openAlerts) li.querySelector('b').insertAdjacentHTML('beforeend', `<span class="badge" title="Unacknowledged alerts">${c.openAlerts}</span>`);
+    if (c.openAlerts) Object.assign(li.querySelector('.chip.tr'), { hidden: false, textContent: `🚨 ${c.openAlerts}` });
+    if (p) Object.assign(li.querySelector('.chip.br'), { hidden: false, textContent: `🔋${p.battery}%${p.charging ? '⚡' : ''}` });
+    li.querySelector('.l1').textContent = [c.persona.name, c.policy?.mode === 'watch' ? '👁 watching' : null].filter(Boolean).join(' · ') || c.url;
+    li.querySelector('.l2').textContent = !c.paired ? 'Pair a phone to start'
+      : c.online ? `${NETWORK[p?.network] || 'online'}${p ? ` · ${Math.round(p.tempC)}°C` : ''}`
+      : p ? `last seen ${ago(Date.now() - p.at)}` : 'offline';
+    li.querySelector('.dots').onclick = (e) => { e.stopPropagation(); openMenu(e.currentTarget, c); };
     return li;
   }));
 }
+
+// ---------- ⋮ menu: configure one device ----------
+let menuCam = null;
+function openMenu(btn, cam) {
+  menuCam = cam;
+  const m = $('devMenu'), r = btn.getBoundingClientRect();
+  m.hidden = false;
+  const w = m.offsetWidth;
+  m.style.top = `${window.scrollY + r.bottom + 4}px`;
+  m.style.left = `${Math.max(8, Math.min(window.scrollX + r.right - w, window.scrollX + document.documentElement.clientWidth - w - 8))}px`;
+  m.querySelector('a').focus();
+}
+function hideMenu() { $('devMenu').hidden = true; }
+document.addEventListener('click', (e) => { if (!e.target.closest('#devMenu')) hideMenu(); });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') hideMenu(); });
+$('devMenu').onclick = async (e) => {
+  const act = e.target.closest('[data-act]')?.dataset.act; const c = menuCam;
+  if (!act || !c) return;
+  hideMenu();
+  if (act === 'watch') go(c.url);
+  else if (act === 'policy') go(`${c.url}#policy`);
+  else if (act === 'edit') openCamDialog(c);
+  else if (act === 'pair') {
+    try { const r = await api(`/api/cameras/${c.cameraId}/pair-code`, { method: 'POST' }); showPairCode(c.cameraId, r.pairCode); }
+    catch (err) { alert(err.message); }
+  } else if (act === 'copy') {
+    await navigator.clipboard?.writeText(location.origin + c.url).catch(() => {});
+    $('pushStatus').textContent = `Link copied: ${location.host}${c.url}`;
+  } else if (act === 'delete') {
+    if (!confirm(`Delete "${c.name}"? The phone will be unpaired and its alert history removed.`)) return;
+    try { await api(`/api/cameras/${c.cameraId}`, { method: 'DELETE' }); renderList(); } catch (err) { alert(err.message); }
+  }
+};
+
+// ---------- Account ----------
+async function renderAccount() {
+  document.title = 'Account · vhmon';
+  show('accountView');
+  const home = `/${me.handle}`;
+  $('acEmail').textContent = me.email; $('acHandle').textContent = `@${me.handle}`;
+  Object.assign($('acHome'), { href: home, textContent: location.host + home }); $('acHome2').href = home;
+  $('acConfirm').value = ''; $('acDelete').disabled = true; $('acMsg').textContent = '';
+  try { const list = await api('/api/cameras'); $('acDevices').textContent = `${list.length} device${list.length === 1 ? '' : 's'}`; } catch {}
+}
+$('acCopy').onclick = () => navigator.clipboard?.writeText(location.origin + '/' + me.handle).then(() => { $('acCopy').textContent = 'Copied'; });
+$('acConfirm').oninput = () => { $('acDelete').disabled = $('acConfirm').value.trim().toLowerCase() !== me?.handle; };
+$('acDelete').onclick = async () => {
+  $('acDelete').disabled = true;
+  try { await api('/api/me', { method: 'DELETE' }); await sb.auth.signOut(); go('/'); }
+  catch (err) { $('acMsg').textContent = err.message; $('acDelete').disabled = false; }
+};
 
 // Keep online/offline fresh while the list is on screen.
 setInterval(() => { if (!$('listView').hidden && !document.hidden && !$('camDlg').open) renderList(); }, 15000);
@@ -137,7 +225,7 @@ function openCamDialog(cam = null) {
   $('personaName').value = cam?.persona.name || '';
   $('camName').value = cam?.name || '';
   $('camSlug').value = cam?.slug || '';
-  $('camMsg').textContent = '';
+  $('camMsg').textContent = ''; $('pairCode').textContent = ''; // never show a previous device's code
   $('camForm').hidden = false; $('codeBox').hidden = true;
   $('camDlg').showModal();
 }
@@ -158,8 +246,8 @@ $('camSaveBtn').onclick = async (e) => {
     if (editing) {
       const cam = await api(`/api/cameras/${editing.cameraId}`, { method: 'PATCH', body });
       $('camDlg').close();
-      if (cam.url !== location.pathname) history.replaceState(null, '', cam.url);
-      route();
+      if (current?.cameraId === cam.cameraId) { if (cam.url !== location.pathname) history.replaceState(null, '', cam.url); route(); }
+      else renderList();
     } else {
       const cam = await api('/api/cameras', { method: 'POST', body });
       showPairCode(cam.cameraId, cam.pairCode);
@@ -215,6 +303,8 @@ function openLive(cam) {
     + ` · remote control ${cam.fullControl ? 'allowed' : 'not allowed'} on the phone`;
   connectWs();
   loadAlerts(); renderPolicy();
+  $('backHome').href = `/${me.handle}`;
+  if (location.hash === '#policy') { $('policyBox').open = true; setTimeout(() => $('policyBox').scrollIntoView({ behavior: 'smooth' }), 300); }
 }
 
 function closeLive() {

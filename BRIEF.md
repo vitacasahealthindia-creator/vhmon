@@ -26,6 +26,13 @@ v1 turns that phone into a camera that the caregiver can watch live, from anywhe
 - Recorded in the viewer's browser (`MediaRecorder`) and downloaded to their device as a file.
 - Nothing is kept on the server. Closing the tab stops the recording (the UI warns about this).
 
+### Web app structure (SaaS, decided 2026-12-21)
+- `/` public home page (what vhmon does, use cases, how it works, privacy) with Sign in / Create account.
+- `/login`, `/signup`; any number of users. `/<handle>` is each user's bookmarkable home: their devices as a
+  YouTube-style grid (16:9 tile, status chip, battery, ⋮ menu per device: watch, watch policy, edit, pair a new
+  phone, copy link, delete). `/<handle>/<device>` is the device page. `/account` has account details,
+  sign out and **delete account** (all data). A bookmarked private link signs in first, then returns to it.
+
 ### Accounts, camera URLs, personas
 - Sign-up is web-only: email + password, or Google. Each user picks a unique **handle** (e.g. `pankaj`).
 - Each camera has a **slug** (e.g. `babys-room`), so its URL is `/<handle>/<slug>`. The slug is set when

@@ -51,6 +51,11 @@ home broadbands, but often fails between mobile networks (CGNAT).
 - **Supabase** for accounts and cameras (Auth + Postgres). **FCM** later for waking vhmon and alerts.
 - Real-network test: [`docs/NETWORK-TEST.md`](docs/NETWORK-TEST.md).
 
+## Web routes
+`/` public home · `/login` · `/signup` · `/account` · `/<handle>` (a user's devices) · `/<handle>/<slug>` (a device).
+The server serves `web/index.html` for all of them; `web/app.js` routes on the client. `DELETE /api/me` deletes
+the account and everything under it.
+
 ## Accounts and camera URLs
 Users sign up in the web app (Supabase Auth: email + password or Google) and pick a **handle**. Each
 camera lives at `/<handle>/<slug>` and has a **persona** (who it watches: baby, patient, elder, pet, other).

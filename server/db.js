@@ -199,6 +199,16 @@ async function setFullControl(cameraId, value) {
 }
 const checkDevice = (cam, token) => !!cam && safeEq(cam.device_token_hash, token && hash(token));
 
+/** Delete the account and everything under it (devices, pairing codes, alerts, push subscriptions cascade). */
+async function deleteAccount(userId) {
+  const ids = (await listCameras(userId)).map((c) => c.id);
+  const { error } = await sb.auth.admin.deleteUser(userId);
+  if (error) throw error;
+  ids.forEach(forgetCamera);
+  userCache.clear();
+  return ids;
+}
+
 // ---- watch policy, alerts, push subscriptions
 async function setPolicy(userId, cameraId, policy) {
   const cam = await getOwnedCamera(userId, cameraId);
@@ -243,7 +253,7 @@ const pushSubscriptionsOf = async (userId) => must(await sb.from('push_subscript
 const dropPushEndpoint = async (endpoint) => { await sb.from('push_subscriptions').delete().eq('endpoint', endpoint); };
 
 module.exports = {
-  setPolicy, addAlert, listAlerts, openAlertCounts, ackAlert,
+  deleteAccount, setPolicy, addAlert, listAlerts, openAlertCounts, ackAlert,
   savePushSubscription, deletePushSubscription, pushSubscriptionsOf, dropPushEndpoint,
   configured, keyProblem, PUBLISHABLE_KEY, SUPABASE_URL, PERSONAS, UserError,
   userFromToken, getProfile, setHandle,

@@ -56,6 +56,18 @@ app.get('/api/me', signedIn, route(async (req, res) => {
   res.json({ email: req.user.email, handle: profile?.handle || null });
 }));
 
+// DPDP Act / Play policy: users can delete their account and all its data.
+app.delete('/api/me', signedIn, route(async (req, res) => {
+  const ids = await db.deleteAccount(req.user.id);
+  for (const id of ids) {
+    cameraSockets.get(id)?.close(4401, 'account deleted');
+    for (const v of viewersOf(id).values()) v.close(4404, 'account deleted');
+    cameraInfo.delete(id); cameraState.delete(id);
+  }
+  console.log(`account deleted (${ids.length} devices)`);
+  res.status(204).end();
+}));
+
 app.put('/api/me/handle', signedIn, route(async (req, res) => {
   const current = await db.getProfile(req.user.id);
   if (current?.handle) throw new db.UserError('Your handle is already set.', 409); // changing it would break camera links
@@ -250,6 +262,11 @@ app.get('/healthz/full', async (_req, res) => {
     commit: (process.env.RENDER_GIT_COMMIT || '').slice(0, 7) || undefined,
   });
 });
+
+// App pages: /login, /signup, /account, /<handle> (a user's home) and /<handle>/<slug> (a device) are the web app.
+const appPage = (req, res, next) => (/^[a-z0-9][a-z0-9-]{2,29}$/i.test(req.params.handle) && !['api', 'ws', 'vendor', 'healthz'].includes(req.params.handle)
+  ? res.sendFile(path.join(WEB, 'index.html')) : next());
+app.get('/:handle', appPage);
 
 // Camera pages: /<handle>/<slug> is the web app; it loads the camera after sign-in.
 app.get('/:handle/:slug', (req, res, next) =>
