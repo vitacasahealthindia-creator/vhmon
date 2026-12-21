@@ -36,15 +36,21 @@ class Announcer(private val ctx: Context, private val onVoices: () -> Unit = {})
         /** Languages the web offers; [voices] says which of them this phone can speak. */
         val LANGS = listOf("en", "hi", "mr", "bn", "gu", "pa", "ta", "te", "kn", "ml", "ur")
     }
-    /** Language codes with a usable text-to-speech voice on this phone (filled once TTS is ready). */
+    /** Language codes with a usable text-to-speech voice on this phone, from any installed engine. */
     @Volatile var voices: List<String> = emptyList(); private set
     private val main = Handler(Looper.getMainLooper())
     private val audio = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    private var tts: TextToSpeech? = null
-    private var ttsReady = false
+    // Every installed speech engine (e.g. Samsung's default has no Hindi, Google's does). Default engine first.
+    private val engines = mutableListOf<Pair<String, TextToSpeech>>()
+    private var pending = 0
     private val queue = mutableListOf<Pair<String, String?>>()
     private val defaultLocale: Locale by lazy { Locale.getDefault() }
     private var savedVolume = -1
+    private val progress = object : UtteranceProgressListener() {
+        override fun onStart(id: String?) {}
+        override fun onDone(id: String?) { if (id == "last") main.post { restoreVolume() } }
+        @Deprecated("Deprecated in Java") override fun onError(id: String?) { main.post { restoreVolume() } }
+    }
 
     init {
         ctx.getSystemService(NotificationManager::class.java).createNotificationChannel(
@@ -53,40 +59,58 @@ class Announcer(private val ctx: Context, private val onVoices: () -> Unit = {})
                 setSound(null, null) // we play our own chime + speech
             })
         main.post {
-            tts = TextToSpeech(ctx) { status ->
-                ttsReady = status == TextToSpeech.SUCCESS
-                if (ttsReady) {
-                    tts?.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
-                        .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
-                    voices = LANGS.filter { (tts?.isLanguageAvailable(Locale.forLanguageTag(it)) ?: -1) >= TextToSpeech.LANG_AVAILABLE }
-                    Log.i("vhmon", "tts voices: $voices")
-                    onVoices()
-                    tts?.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-                        override fun onStart(id: String?) {}
-                        override fun onDone(id: String?) { if (id == "last") main.post { restoreVolume() } }
-                        @Deprecated("Deprecated in Java") override fun onError(id: String?) { main.post { restoreVolume() } }
-                    })
-                    queue.toList().also { queue.clear() }.forEach { (t, l) -> speakNow(t, l) }
+            lateinit var first: TextToSpeech
+            pending = 1
+            first = TextToSpeech(ctx) { status ->
+                if (status == TextToSpeech.SUCCESS) {
+                    val default = first.defaultEngine ?: "default"
+                    ready(default, first)
+                    // Open the other engines too, so a language the default lacks can still be spoken.
+                    for (e in first.engines.map { it.name }.filter { it != default }) {
+                        pending++
+                        lateinit var other: TextToSpeech
+                        other = TextToSpeech(ctx, { st -> if (st == TextToSpeech.SUCCESS) ready(e, other); done() }, e)
+                    }
                 } else Log.w("vhmon", "text-to-speech unavailable (status $status)")
+                done()
             }
         }
+    }
+
+    private fun ready(name: String, t: TextToSpeech) {
+        t.setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_ALARM)
+            .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH).build())
+        t.setOnUtteranceProgressListener(progress)
+        engines += name to t
+        voices = LANGS.filter { l -> engines.any { it.second.isLanguageAvailable(Locale.forLanguageTag(l)) >= TextToSpeech.LANG_AVAILABLE } }
+    }
+
+    private fun done() {
+        if (--pending > 0) return
+        Log.i("vhmon", "tts engines: ${engines.map { it.first }} voices: $voices")
+        onVoices()
+        queue.toList().also { queue.clear() }.forEach { (t, l) -> speakNow(t, l) }
     }
 
     /** Show [text] full screen and, if [speak], read it aloud twice in [lang] (e.g. "hi"; null = phone's language). */
     fun announce(text: String, speak: Boolean, lang: String? = null) = main.post {
         show(text)
-        if (speak) { if (ttsReady) speakNow(text, lang) else queue += text to lang }
+        if (speak) { if (pending == 0 && engines.isNotEmpty()) speakNow(text, lang) else queue += text to lang }
     }
 
     private fun speakNow(text: String, lang: String?) {
-        val t0 = tts ?: return
-        // The chosen voice if this phone has it, else the phone's own language, else English.
-        val want = lang?.let { Locale.forLanguageTag(it) }
-        t0.language = listOfNotNull(want, defaultLocale, Locale.ENGLISH).first { t0.isLanguageAvailable(it) >= TextToSpeech.LANG_AVAILABLE }
-        if (want != null && t0.isLanguageAvailable(want) < TextToSpeech.LANG_AVAILABLE) Log.w("vhmon", "no $lang voice on this phone; using ${t0.voice?.locale}")
+        if (engines.isEmpty()) return
+        // The first engine (default first) that has the chosen language; else the phone's language, else English.
+        val wanted = listOfNotNull(lang?.let { Locale.forLanguageTag(it) }, defaultLocale, Locale.ENGLISH)
+        val (engine, locale) = wanted.firstNotNullOfOrNull { loc ->
+            engines.firstOrNull { it.second.isLanguageAvailable(loc) >= TextToSpeech.LANG_AVAILABLE }?.let { it to loc }
+        } ?: (engines.first() to Locale.ENGLISH)
+        val t = engine.second
+        t.language = locale
+        if (lang != null && locale.language != Locale.forLanguageTag(lang).language) Log.w("vhmon", "no $lang voice on this phone; using $locale")
+        else Log.i("vhmon", "speaking $locale with ${engine.first}")
         if (savedVolume < 0) savedVolume = audio.getStreamVolume(AudioManager.STREAM_ALARM)
         audio.setStreamVolume(AudioManager.STREAM_ALARM, (audio.getStreamMaxVolume(AudioManager.STREAM_ALARM) * 0.85).toInt(), 0)
-        val t = tts ?: return
         t.speak(text, TextToSpeech.QUEUE_ADD, null, "first")
         t.playSilentUtterance(1500, TextToSpeech.QUEUE_ADD, "pause")
         t.speak(text, TextToSpeech.QUEUE_ADD, null, "last")
@@ -120,7 +144,7 @@ class Announcer(private val ctx: Context, private val onVoices: () -> Unit = {})
         if (!(ctx.getSystemService(KeyguardManager::class.java)).isKeyguardLocked) runCatching { ctx.startActivity(open) }
     }
 
-    fun release() = main.post { tts?.shutdown(); tts = null; restoreVolume() }
+    fun release() = main.post { engines.forEach { it.second.shutdown() }; engines.clear(); restoreVolume() }
 }
 
 /**
