@@ -37,6 +37,7 @@ class VhmonService : Service(), Streamer.Listener {
         private const val NOTIF_ID = 1
         const val ACTION_CAMERA_OFF = "app.vhmon.CAMERA_OFF"
         const val ACTION_ALARM = "app.vhmon.ALARM"
+        const val ACTION_HELP = "app.vhmon.HELP"
 
         fun start(ctx: Context, action: String? = null, alarmId: String? = null) {
             val i = Intent(ctx, VhmonService::class.java).setAction(action).putExtra("id", alarmId)
@@ -47,6 +48,8 @@ class VhmonService : Service(), Streamer.Listener {
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var streaming = false
+    private var watchMode = false
+    private var helpButton = false
     private var watching = 0
     private var status = "Connecting…"
 
@@ -63,6 +66,7 @@ class VhmonService : Service(), Streamer.Listener {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_CAMERA_OFF) { Vhmon.streamer?.setCamera(false); return START_STICKY }
+        if (intent?.action == ACTION_HELP) { Vhmon.streamer?.helpPressed(); return START_STICKY }
         val device = Device.load(this) ?: run { stopSelf(); return START_NOT_STICKY }
         if (!goForeground()) { stopSelf(); return START_NOT_STICKY }
         if (Vhmon.streamer == null) {
@@ -113,7 +117,10 @@ class VhmonService : Service(), Streamer.Listener {
             .setContentIntent(open)
             .setOngoing(true)
             .setCategory(Notification.CATEGORY_SERVICE)
-        if (streaming) {
+        if (watchMode) {
+            b.setContentTitle(if (watching > 0) "👁 Watching · ● $watching viewing live" else "👁 Watching")
+                .setContentText("Camera and microphone are on and analysed on this phone. Nothing is sent unless an alert fires.")
+        } else if (streaming) {
             b.setContentTitle("● Streaming · $watching watching")
                 .setContentText("The camera and microphone are on.")
                 .addAction(Notification.Action.Builder(null, "Camera off",
@@ -121,13 +128,18 @@ class VhmonService : Service(), Streamer.Listener {
         } else {
             b.setContentTitle("vhmon ready · camera off").setContentText(status)
         }
+        if (helpButton) b.addAction(Notification.Action.Builder(null, "🆘 I need help",
+            PendingIntent.getService(this, 4, Intent(this, VhmonService::class.java).setAction(ACTION_HELP), PendingIntent.FLAG_IMMUTABLE)).build())
         return b.build()
     }
 
     private fun refresh() { getSystemService(NotificationManager::class.java).notify(NOTIF_ID, notification()) }
 
     // Streamer.Listener (streamer thread)
-    override fun onCameraState(state: JSONObject) { val s = state.optBoolean("streaming"); if (s != streaming) { streaming = s; refresh() } }
+    override fun onCameraState(state: JSONObject) {
+        val s = state.optBoolean("streaming"); val w = state.optBoolean("watching"); val h = state.optBoolean("helpButton")
+        if (s != streaming || w != watchMode || h != helpButton) { streaming = s; watchMode = w; helpButton = h; refresh() }
+    }
     override fun onViewers(watching: Int) { if (watching != this.watching) { this.watching = watching; refresh() } }
     override fun onState(text: String, kind: Streamer.Kind) { if (text != status) { status = text; if (!streaming) refresh() } }
     override fun onFatal(text: String) { status = text; refresh(); stopSelf() }

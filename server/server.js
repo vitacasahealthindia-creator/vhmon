@@ -6,6 +6,8 @@ const crypto = require('crypto');
 const express = require('express');
 const { WebSocketServer } = require('ws');
 const db = require('./db');
+const policy = require('./policy');
+const webpush = require('web-push');
 
 const PORT = Number(process.env.PORT || 8080);
 // Cloudflare TURN: set these on the host only (Render dashboard). Never commit them.
@@ -14,6 +16,11 @@ const CF_TURN_API_TOKEN = process.env.CF_TURN_API_TOKEN || '';
 const TURN_TTL_SEC = Number(process.env.TURN_TTL_SEC || 24 * 3600);
 const STUN_URLS = (process.env.STUN_URLS || 'stun:stun.l.google.com:19302').split(',').filter(Boolean);
 const WEB = path.join(__dirname, '..', 'web');
+// Web push (free): VAPID keys are set on the host only. Generate once with `npx web-push generate-vapid-keys`.
+const VAPID_PUBLIC_KEY = process.env.VAPID_PUBLIC_KEY || '';
+const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY || '';
+const pushReady = !!(VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY);
+if (pushReady) webpush.setVapidDetails(process.env.VAPID_SUBJECT || 'https://vhmon.onrender.com', VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
 
 const app = express();
 app.use(express.json({ limit: '32kb' }));
@@ -31,7 +38,10 @@ const route = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).ca
 app.use('/api', (req, res, next) => (db.configured ? next() : res.status(503).json({ error: 'Accounts are not configured on this server.' })));
 
 // Public config for the browser. The publishable key is designed to be public; RLS blocks it from our tables.
-app.get('/api/config', (_req, res) => res.json({ supabaseUrl: db.SUPABASE_URL, supabaseKey: db.PUBLISHABLE_KEY, personas: db.PERSONAS }));
+app.get('/api/config', (_req, res) => res.json({
+  supabaseUrl: db.SUPABASE_URL, supabaseKey: db.PUBLISHABLE_KEY, personas: db.PERSONAS,
+  detectors: policy.DETECTORS, vapidPublicKey: pushReady ? VAPID_PUBLIC_KEY : null,
+}));
 
 // ---- account (signed-in user) -------------------------------------------------
 const bearer = (req) => (req.get('authorization') || '').replace(/^Bearer\s+/i, '') || null;
@@ -57,12 +67,14 @@ function withStatus(c, handle) {
   const phone = last && {
     battery: last.info.battery, charging: last.info.charging, tempC: last.info.tempC, network: last.info.network, at: last.at,
   };
-  return { ...db.publicCamera(c, handle), online: cameraSockets.has(c.id), streaming: cameraState.get(c.id)?.streaming ?? null, phone: phone || null };
+  const pub = db.publicCamera(c, handle);
+  return { ...pub, settings: { ...pub.settings, policy: undefined }, policy: policy.policyOf(c),
+    online: cameraSockets.has(c.id), streaming: cameraState.get(c.id)?.streaming ?? null, phone: phone || null };
 }
 
 app.get('/api/cameras', signedIn, route(async (req, res) => {
-  const [profile, cams] = await Promise.all([db.getProfile(req.user.id), db.listCameras(req.user.id)]);
-  res.json(cams.map((c) => withStatus(c, profile?.handle)));
+  const [profile, cams, open] = await Promise.all([db.getProfile(req.user.id), db.listCameras(req.user.id), db.openAlertCounts(req.user.id)]);
+  res.json(cams.map((c) => ({ ...withStatus(c, profile?.handle), openAlerts: open[c.id] || 0 })));
 }));
 
 app.post('/api/cameras', signedIn, route(async (req, res) => {
@@ -99,6 +111,49 @@ app.delete('/api/cameras/:id', signedIn, route(async (req, res) => {
   cameraInfo.delete(req.params.id);
   cameraSockets.get(req.params.id)?.close(4401, 'camera deleted');
   for (const v of viewersOf(req.params.id).values()) v.close(4404, 'camera deleted');
+  res.status(204).end();
+}));
+
+// ---- watch policy + alerts ------------------------------------------------------
+app.put('/api/cameras/:id/policy', signedIn, route(async (req, res) => {
+  const cam = await db.getOwnedCamera(req.user.id, req.params.id);
+  if (!cam) return res.status(404).json({ error: 'Camera not found.' });
+  const others = (await db.listCameras(req.user.id)).map((c) => c.id).filter((id) => id !== cam.id);
+  const updated = await db.setPolicy(req.user.id, cam.id, policy.cleanPolicy(req.body, cam.persona_type, others));
+  send(cameraSockets.get(cam.id), configFor(updated)); // the phone starts/stops watching right away
+  res.json(withStatus(updated, (await db.getProfile(req.user.id))?.handle));
+}));
+
+app.get('/api/alerts', signedIn, route(async (req, res) => {
+  const cameraId = req.query.cameraId ? String(req.query.cameraId) : null;
+  res.json(await db.listAlerts(req.user.id, cameraId));
+}));
+
+app.post('/api/alerts/:id/ack', signedIn, route(async (req, res) => {
+  const a = await db.ackAlert(req.user.id, req.params.id);
+  if (!a) return res.status(404).json({ error: 'Alert not found or already acknowledged.' });
+  for (const v of viewersOf(a.camera_id).values()) send(v, { type: 'alert-ack', id: a.id });
+  // Tell the person in the room that someone has seen it (policy: "message when acknowledged").
+  const cam = await db.getCamera(a.camera_id);
+  const msg = policy.policyOf(cam).actions.ackMessage;
+  if (msg) send(cameraSockets.get(a.camera_id), { type: 'command', name: 'say', value: { text: msg }, from: 'server' });
+  res.json(a);
+}));
+
+// Try the whole alert path (push, other phones) without waiting for a real event.
+app.post('/api/cameras/:id/test-alert', signedIn, route(async (req, res) => {
+  const cam = await db.getOwnedCamera(req.user.id, req.params.id);
+  if (!cam) return res.status(404).json({ error: 'Camera not found.' });
+  res.json(await raiseAlert(cam.id, 'test', 'Test alert from the web app', { bypassCooldown: true }));
+}));
+
+app.post('/api/push/subscribe', signedIn, route(async (req, res) => {
+  if (!pushReady) throw new db.UserError('Push notifications are not set up on this server yet.', 503);
+  await db.savePushSubscription(req.user.id, req.body, req.get('user-agent'));
+  res.status(204).end();
+}));
+app.delete('/api/push/subscribe', signedIn, route(async (req, res) => {
+  await db.deletePushSubscription(req.user.id, req.body?.endpoint);
   res.status(204).end();
 }));
 
@@ -188,7 +243,7 @@ app.get('/healthz/full', async (_req, res) => {
   res.set('Cache-Control', 'no-store');
   res.status(broken ? 503 : 200).json({
     status: broken ? 'error' : turn === 'ok' && database === 'ok' ? 'ok' : 'degraded',
-    turn, database,
+    turn, database, push: pushReady ? 'on' : 'off',
     uptimeSec: Math.round(process.uptime()),
     camerasOnline: cameraSockets.size,
     viewersOnline: viewers,
@@ -273,7 +328,49 @@ const cameraState = new Map(); // cameraId -> last {streaming, torch, ...} repor
 // Latest phone status (battery, temp, network, location) — memory only, never written to the DB.
 const cameraInfo = new Map(); // cameraId -> { info, at }
 
-const configFor = (cam) => ({ type: 'config', name: cam.name, persona: db.publicCamera(cam).persona, settings: cam.settings, fullControl: cam.full_control });
+const configFor = (cam) => ({ type: 'config', name: cam.name, persona: db.publicCamera(cam).persona,
+  settings: { ...cam.settings, policy: undefined }, policy: policy.policyOf(cam), fullControl: cam.full_control });
+
+// An alert from a phone's on-device watching: store it (metadata only) and carry out the camera's policy.
+const lastAlert = new Map(); // `${cameraId}:${kind}` -> time (server-side flood guard; the phone has its own cooldown)
+async function raiseAlert(cameraId, kind, message, { bypassCooldown = false } = {}) {
+  const key = `${cameraId}:${kind}`;
+  if (!bypassCooldown && Date.now() - (lastAlert.get(key) || 0) < 20_000) return null;
+  lastAlert.set(key, Date.now());
+  const cam = await db.getCamera(cameraId);
+  if (!cam) return null;
+  const alert = await db.addAlert(cam, kind, message);
+  const p = policy.policyOf(cam);
+  for (const v of viewersOf(cameraId).values()) send(v, { type: 'alert', alert });
+  const title = `${db.PERSONAS[cam.persona_type]?.icon || '📷'} ${cam.name}`;
+  // Actions: push to the owner's devices, and speak/ring on the owner's other vhmon phones.
+  if (p.actions.notify) pushToUser(cam.owner_id, { title, body: message, url: await cameraUrl(cam), tag: alert.id, alertId: alert.id }).catch(() => {});
+  for (const o of p.actions.otherPhones) {
+    const phone = cameraSockets.get(o.cameraId);
+    const target = phone && (await db.getCamera(o.cameraId));
+    if (!target || target.owner_id !== cam.owner_id) continue;
+    send(phone, o.do === 'ring'
+      ? { type: 'command', name: 'ring', value: true, from: 'server' }
+      : { type: 'command', name: 'say', value: { text: `${cam.name}: ${message}` }, from: 'server' });
+  }
+  console.log(`alert ${kind} on ${cameraId.slice(0, 8)}`);
+  return alert;
+}
+
+async function cameraUrl(cam) {
+  const handle = (await db.getProfile(cam.owner_id))?.handle;
+  return handle ? `/${handle}/${cam.slug}` : '/';
+}
+
+async function pushToUser(userId, payload) {
+  if (!pushReady) return;
+  const subs = await db.pushSubscriptionsOf(userId);
+  await Promise.all(subs.map((s) => webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } },
+    JSON.stringify(payload), { TTL: 3600, urgency: 'high' }).catch((e) => {
+    if (e.statusCode === 404 || e.statusCode === 410) db.dropPushEndpoint(s.endpoint); // browser unsubscribed
+    else console.error('push failed:', e.statusCode || e.message);
+  })));
+}
 
 async function onCamera(ws, cameraId) {
   const old = cameraSockets.get(cameraId);
@@ -291,6 +388,9 @@ async function onCamera(ws, cameraId) {
     const msg = parse(raw);
     if (!msg) return;
     if (msg.type === 'signal' && msg.to) send(viewersOf(cameraId).get(msg.to), { type: 'signal', data: msg.data });
+    else if (msg.type === 'alert' && policy.ALERT_KINDS.includes(msg.kind) && msg.kind !== 'test') {
+      raiseAlert(cameraId, msg.kind, String(msg.message || msg.kind).slice(0, 200)).catch((e) => console.error('alert:', e.message));
+    }
     else if (msg.type === 'status' && msg.info && typeof msg.info === 'object') {
       cameraInfo.set(cameraId, { info: msg.info, at: Date.now() });
       for (const v of viewersOf(cameraId).values()) send(v, { type: 'camera-info', info: msg.info, at: Date.now() });
@@ -331,6 +431,7 @@ function pickState(s) {
     })) : [],
     canAlarm: s.canAlarm !== false,
     tz: typeof s.tz === 'string' ? s.tz.slice(0, 64) : null,
+    watching: b(s.watching), helpButton: b(s.helpButton),
     voices: Array.isArray(s.voices) ? s.voices.filter((l) => typeof l === 'string' && isLang(l)).slice(0, 30) : null,
   };
 }
@@ -374,4 +475,4 @@ setInterval(() => {
   }
 }, 15000);
 
-server.listen(PORT, () => console.log(`vhmon server on http://localhost:${PORT} (TURN: ${CF_TURN_KEY_ID && CF_TURN_API_TOKEN ? 'Cloudflare' : 'off, STUN only'}; accounts: ${db.configured ? 'Supabase' : 'NOT CONFIGURED'})`));
+server.listen(PORT, () => console.log(`vhmon server on http://localhost:${PORT} (TURN: ${CF_TURN_KEY_ID && CF_TURN_API_TOKEN ? 'Cloudflare' : 'off, STUN only'}; accounts: ${db.configured ? 'Supabase' : 'NOT CONFIGURED'}; push: ${pushReady ? 'on' : 'off'})`));

@@ -21,6 +21,7 @@ It speaks the protocol in the root README.
 | Full-screen big-text reminder over the lock screen + text-to-speech in the chosen language; closes after 30 s | `Reminder.kt` |
 | Optional "lock screen" right: screen off again 30 s after a message woke the phone | `ScreenOff.kt` |
 | Phone status: battery, heat, memory, network, location; `health.csv` | `Health.kt` |
+| On-device watching from the web's policy: loud noise, movement, no movement; raises alerts | `Watcher.kt` |
 
 Not yet (step 7): per-OEM battery-saver guide, thermal/battery guards, start after reboot, FCM wake-up.
 

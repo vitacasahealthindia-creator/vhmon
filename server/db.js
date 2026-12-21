@@ -142,7 +142,7 @@ async function updateCamera(userId, cameraId, patch) {
   if (patch.persona !== undefined) {
     Object.assign(upd, cleanPersona(patch.persona));
     // A new persona type brings its defaults; keep settings the user already changed for the same type.
-    if (upd.persona_type !== cam.persona_type) upd.settings = { ...PERSONAS[upd.persona_type].settings };
+    if (upd.persona_type !== cam.persona_type) upd.settings = { ...PERSONAS[upd.persona_type].settings, policy: cam.settings?.policy };
   }
   const { data, error } = await sb.from('cameras').update(upd).eq('id', cam.id).select(COLS).single();
   if (error?.code === '23505') throw new UserError('You already have a camera with that link name.', 409);
@@ -199,7 +199,52 @@ async function setFullControl(cameraId, value) {
 }
 const checkDevice = (cam, token) => !!cam && safeEq(cam.device_token_hash, token && hash(token));
 
+// ---- watch policy, alerts, push subscriptions
+async function setPolicy(userId, cameraId, policy) {
+  const cam = await getOwnedCamera(userId, cameraId);
+  if (!cam) return null;
+  const settings = { ...(cam.settings || {}), policy };
+  const data = must(await sb.from('cameras').update({ settings }).eq('id', cam.id).select(COLS).single());
+  forgetCamera(cam.id);
+  return data;
+}
+
+async function addAlert(cam, kind, message) {
+  return must(await sb.from('alerts').insert({ camera_id: cam.id, owner_id: cam.owner_id, kind, message })
+    .select('id, camera_id, kind, message, created_at, acked_at').single());
+}
+async function listAlerts(userId, cameraId, limit = 50) {
+  let q = sb.from('alerts').select('id, camera_id, kind, message, created_at, acked_at').eq('owner_id', userId)
+    .order('created_at', { ascending: false }).limit(limit);
+  if (cameraId) q = q.eq('camera_id', cameraId);
+  return must(await q);
+}
+async function openAlertCounts(userId) {
+  const rows = must(await sb.from('alerts').select('camera_id').eq('owner_id', userId).is('acked_at', null).limit(1000));
+  return rows.reduce((m, r) => ((m[r.camera_id] = (m[r.camera_id] || 0) + 1), m), {});
+}
+async function ackAlert(userId, alertId) {
+  if (!/^[0-9a-f-]{36}$/i.test(String(alertId))) return null;
+  const rows = must(await sb.from('alerts').update({ acked_at: new Date().toISOString(), acked_by: userId })
+    .eq('id', alertId).eq('owner_id', userId).is('acked_at', null).select('id, camera_id, kind, message, created_at, acked_at'));
+  return rows[0] || null;
+}
+
+async function savePushSubscription(userId, sub, userAgent) {
+  const endpoint = String(sub?.endpoint || '');
+  const p256dh = String(sub?.keys?.p256dh || ''), auth = String(sub?.keys?.auth || '');
+  if (!/^https:\/\/.{10,2000}$/.test(endpoint) || !p256dh || !auth || p256dh.length > 200 || auth.length > 100) throw new UserError('Invalid push subscription.');
+  must(await sb.from('push_subscriptions').upsert({ user_id: userId, endpoint, p256dh, auth, user_agent: String(userAgent || '').slice(0, 200) }, { onConflict: 'endpoint' }));
+}
+async function deletePushSubscription(userId, endpoint) {
+  must(await sb.from('push_subscriptions').delete().eq('user_id', userId).eq('endpoint', String(endpoint || '')));
+}
+const pushSubscriptionsOf = async (userId) => must(await sb.from('push_subscriptions').select('endpoint, p256dh, auth').eq('user_id', userId));
+const dropPushEndpoint = async (endpoint) => { await sb.from('push_subscriptions').delete().eq('endpoint', endpoint); };
+
 module.exports = {
+  setPolicy, addAlert, listAlerts, openAlertCounts, ackAlert,
+  savePushSubscription, deletePushSubscription, pushSubscriptionsOf, dropPushEndpoint,
   configured, keyProblem, PUBLISHABLE_KEY, SUPABASE_URL, PERSONAS, UserError,
   userFromToken, getProfile, setHandle,
   listCameras, getOwnedCamera, getCameraByPath, createCamera, updateCamera, deleteCamera, publicCamera,

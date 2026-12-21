@@ -85,6 +85,12 @@
                 android:gravity="center" android:background="#000000" android:padding="16dp" />
         </FrameLayout>
 
+        <!-- Shown when the watch policy enables it: one big, obvious button for the patient. -->
+        <Button android:id="@+id/helpBtn" style="@style/Btn"
+            android:minHeight="96dp" android:textSize="26sp" android:textStyle="bold"
+            android:backgroundTint="@color/danger" android:textColor="#FFFFFF"
+            android:text="🆘  I need help" android:visibility="gone" />
+
         <TextView android:id="@+id/stats" style="@style/Muted"
             android:fontFamily="monospace" android:textSize="12sp" />
 

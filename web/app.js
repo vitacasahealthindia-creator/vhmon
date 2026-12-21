@@ -58,6 +58,7 @@ async function doRoute() {
   if (location.pathname !== '/') history.replaceState(null, '', '/');
   show('listView');
   renderList();
+  renderPush();
 }
 
 // ---------- Sign in / sign up ----------
@@ -115,6 +116,8 @@ async function renderList() {
       : `offline${p ? ` · last seen ${ago(Date.now() - p.at)}, 🔋${p.battery}%` : ''}`;
     st.classList.toggle('ok-text', c.online);
     li.querySelector('a').href = c.url;
+    if (c.policy?.mode === 'watch') li.querySelector('b').insertAdjacentHTML('beforeend', ' <span class="muted small-inline">👁 watching</span>');
+    if (c.openAlerts) li.querySelector('b').insertAdjacentHTML('beforeend', `<span class="badge" title="Unacknowledged alerts">${c.openAlerts}</span>`);
     return li;
   }));
 }
@@ -211,6 +214,7 @@ function openLive(cam) {
   $('manageInfo').textContent = `Link: ${location.host}${cam.url} · ${cam.paired ? `paired ${new Date(cam.pairedAt).toLocaleDateString()}` : 'not paired yet'}`
     + ` · remote control ${cam.fullControl ? 'allowed' : 'not allowed'} on the phone`;
   connectWs();
+  loadAlerts(); renderPolicy();
 }
 
 function closeLive() {
@@ -219,7 +223,7 @@ function closeLive() {
   stopRecording();
   stopTalk();
   pc?.close(); pc = null;
-  $('netStats').textContent = ''; $('phonePanel').hidden = true; phoneInfo = null;
+  $('netStats').textContent = ''; $('phonePanel').hidden = true; phoneInfo = null; $('alertBanner').hidden = true;
   ws?.close(); ws = null;
   $('video').srcObject = null;
   current = null;
@@ -240,6 +244,10 @@ function connectWs() {
       applyState();
     } else if (msg.type === 'camera-state') {
       camState = msg.state; applyState();
+    } else if (msg.type === 'alert') {
+      onLiveAlert(msg.alert);
+    } else if (msg.type === 'alert-ack') {
+      markAcked(msg.id);
     } else if (msg.type === 'command-error') {
       $('remoteMsg').textContent = msg.error; $('offHint').textContent = msg.error;
     } else if (msg.type === 'camera-info') {
@@ -276,7 +284,8 @@ function applyState() {
   $('remote').hidden = !camOnline || !remote;
   $('noRemote').hidden = !camOnline || !s || remote;
   if (!s) return;
-  $('camOffBtn').hidden = !streaming;
+  $('camOffBtn').hidden = !streaming || s.watching; // the watch policy keeps the camera on
+  if (s.watching && streaming) $('remoteMsg').textContent = $('remoteMsg').textContent || '👁 Watching: the camera stays on by policy and is analysed on the phone.';
   $('torchBtn').disabled = !s.hasTorch; // works with the camera off too (night light)
   $('torchBtn').title = s.hasTorch ? '' : 'This phone has no flashlight on this camera';
   $('torchBtn').classList.toggle('active', s.torch);
@@ -527,5 +536,139 @@ function saveRecording() {
 }
 $('recBtn').onclick = () => (rec ? stopRecording() : startRecording());
 window.addEventListener('beforeunload', (e) => { if (rec) { e.preventDefault(); e.returnValue = ''; } });
+
+// ---------- Alerts ----------
+let alerts = [];
+const KIND = { noise: '🔊 Loud noise', motion: '🚶 Movement', inactivity: '⏳ No movement', help: '🆘 Help button', test: '🧪 Test',
+  cry: '😢 Crying', scream: '😱 Screaming', glass: '💥 Glass/thud', 'help-words': '🗣 Help words', fall: '🤕 Fall', 'bed-exit': '🛏 Left bed', face: '🙂 Face' };
+const when = (t) => new Date(t).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
+async function loadAlerts() {
+  if (!current) return;
+  try { alerts = await api(`/api/alerts?cameraId=${current.cameraId}`); } catch { alerts = []; }
+  renderAlerts();
+}
+function renderAlerts() {
+  $('alertEmpty').hidden = alerts.length > 0;
+  $('alertList').replaceChildren(...alerts.map((a) => {
+    const li = document.createElement('li');
+    li.className = a.acked_at ? '' : 'open';
+    li.innerHTML = '<span class="grow"><b></b> <span class="muted"></span></span>';
+    li.querySelector('b').textContent = KIND[a.kind] || a.kind;
+    li.querySelector('.muted').textContent = `${a.message} · ${when(a.created_at)}${a.acked_at ? ' · ✓ seen' : ''}`;
+    if (!a.acked_at) {
+      const b = Object.assign(document.createElement('button'), { className: 'small-btn', textContent: '✓ Ack' });
+      b.onclick = () => ack(a.id);
+      li.append(b);
+    }
+    return li;
+  }));
+  const open = alerts.find((a) => !a.acked_at);
+  $('alertBanner').hidden = !open;
+  if (open) { $('alertBannerText').textContent = `${KIND[open.kind] || open.kind}: ${open.message}`; $('alertBannerAck').onclick = () => ack(open.id); }
+}
+function onLiveAlert(a) {
+  if (!current || a.camera_id !== current.cameraId) return;
+  alerts = [a, ...alerts.filter((x) => x.id !== a.id)].slice(0, 50);
+  renderAlerts();
+  beep();
+}
+function markAcked(id) { alerts = alerts.map((a) => (a.id === id ? { ...a, acked_at: a.acked_at || new Date().toISOString() } : a)); renderAlerts(); }
+async function ack(id) { try { await api(`/api/alerts/${id}/ack`, { method: 'POST' }); } catch {} markAcked(id); }
+function beep() {
+  try {
+    const ctx = new AudioContext();
+    [0, 0.35, 0.7].forEach((t) => { const o = ctx.createOscillator(), g = ctx.createGain(); o.frequency.value = 988;
+      g.gain.setValueAtTime(0.2, ctx.currentTime + t); g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + t + 0.25);
+      o.connect(g).connect(ctx.destination); o.start(ctx.currentTime + t); o.stop(ctx.currentTime + t + 0.25); });
+  } catch {}
+}
+$('testAlertBtn').onclick = async () => {
+  try { await api(`/api/cameras/${current.cameraId}/test-alert`, { method: 'POST' }); }
+  catch (e) { alert(e.message); }
+};
+
+// ---------- Push: alerts on this phone/browser even when the page is closed ----------
+const b64ToBytes = (b64) => { const p = '='.repeat((4 - (b64.length % 4)) % 4); const raw = atob((b64 + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(raw, (c) => c.charCodeAt(0)); };
+async function renderPush() {
+  const supported = 'serviceWorker' in navigator && 'PushManager' in window && config?.vapidPublicKey;
+  if (!supported) {
+    $('pushBtn').hidden = true;
+    $('pushStatus').textContent = !config?.vapidPublicKey ? '' : 'This browser can\'t receive alerts. On iPhone, first add vhmon to the Home Screen.';
+    return;
+  }
+  const reg = await navigator.serviceWorker.ready;
+  const sub = await reg.pushManager.getSubscription();
+  $('pushBtn').hidden = !!sub && Notification.permission === 'granted';
+  $('pushStatus').textContent = sub && Notification.permission === 'granted' ? '🔔 Alerts are on for this device.'
+    : Notification.permission === 'denied' ? 'Notifications are blocked for this site in your browser settings.' : 'Turn on alerts to hear about events even when this page is closed.';
+}
+$('pushBtn').onclick = async () => {
+  try {
+    if ((await Notification.requestPermission()) !== 'granted') return renderPush();
+    const reg = await navigator.serviceWorker.ready;
+    const sub = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(config.vapidPublicKey) });
+    await api('/api/push/subscribe', { method: 'POST', body: sub.toJSON() });
+  } catch (e) { $('pushStatus').textContent = `Could not turn on alerts: ${e.message}`; return; }
+  renderPush();
+};
+
+// ---------- Watch policy ----------
+const SENS = { low: 'only very loud', medium: 'normal', high: 'quiet sounds too' };
+function policySummary(p) {
+  const on = Object.entries(p.detectors).filter(([, d]) => d.on).map(([k]) => config.detectors[k]?.label || k);
+  const mode = p.mode === 'watch' ? `👁 Watching ${p.schedule.always ? 'always' : `${p.schedule.from}–${p.schedule.to}`}` : 'On demand';
+  return `${mode}${on.length ? ' · ' + on.join(', ') : ''}`;
+}
+async function renderPolicy() {
+  const p = current.policy; if (!p) return;
+  $('policySummary').textContent = policySummary(p);
+  const f = $('policyForm');
+  f.mode.value = p.mode; f.when.value = p.schedule.always ? 'always' : 'hours';
+  $('pFrom').value = p.schedule.from; $('pTo').value = p.schedule.to;
+  $('scheduleBox').hidden = p.mode !== 'watch';
+  const d = p.detectors;
+  $('detList').innerHTML = `
+    <div class="det"><label class="radio"><input type="checkbox" data-det="noise" ${d.noise.on ? 'checked' : ''}> 🔊 Loud noise</label>
+      <select data-k="noise.sensitivity">${Object.entries(SENS).map(([k, v]) => `<option value="${k}" ${d.noise.sensitivity === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+      for <input type="number" class="n" min="1" max="30" data-k="noise.seconds" value="${d.noise.seconds}"> s</div>
+    <div class="det"><label class="radio"><input type="checkbox" data-det="motion" ${d.motion.on ? 'checked' : ''}> 🚶 Movement (e.g. at night)</label></div>
+    <div class="det"><label class="radio"><input type="checkbox" data-det="inactivity" ${d.inactivity.on ? 'checked' : ''}> ⏳ No movement for</label>
+      <input type="number" class="n" min="5" max="1440" data-k="inactivity.minutes" value="${d.inactivity.minutes}"> minutes</div>
+    <div class="det"><label class="radio"><input type="checkbox" data-det="helpButton" ${d.helpButton.on ? 'checked' : ''}> 🆘 "I need help" button on the phone</label></div>`;
+  $('detSoon').textContent = Object.values(config.detectors).filter((x) => !x.ready).map((x) => x.label).join(' · ');
+  $('pNotify').checked = p.actions.notify;
+  $('pAck').value = p.actions.ackMessage;
+  $('pCooldown').value = p.cooldownMin;
+  let others = [];
+  try { others = (await api('/api/cameras')).filter((c) => c.cameraId !== current.cameraId); } catch {}
+  $('otherPhones').innerHTML = others.length ? '<p class="muted small-inline">On my other vhmon phones:</p>' + others.map((c) => {
+    const cur = p.actions.otherPhones.find((o) => o.cameraId === c.cameraId)?.do || '';
+    return `<div class="det">${c.persona.icon} ${c.name.replace(/[<>&]/g, '')} <select data-other="${c.cameraId}">
+      <option value="" ${!cur ? 'selected' : ''}>do nothing</option><option value="speak" ${cur === 'speak' ? 'selected' : ''}>show + read the alert</option>
+      <option value="ring" ${cur === 'ring' ? 'selected' : ''}>ring</option></select></div>`;
+  }).join('') : '<p class="muted small-inline">Add another vhmon phone (e.g. in the caregiver\'s room) to have it speak or ring on alerts.</p>';
+}
+$('policyForm').addEventListener('change', (e) => { if (e.target.name === 'mode') $('scheduleBox').hidden = e.target.value !== 'watch'; });
+$('policyForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const f = $('policyForm'), det = {};
+  for (const el of f.querySelectorAll('[data-det]')) det[el.dataset.det] = { on: el.checked };
+  for (const el of f.querySelectorAll('[data-k]')) { const [k, field] = el.dataset.k.split('.'); det[k][field] = el.type === 'number' ? Number(el.value) : el.value; }
+  const body = {
+    mode: f.mode.value, schedule: { always: f.when.value !== 'hours', from: $('pFrom').value, to: $('pTo').value },
+    detectors: det,
+    actions: { notify: $('pNotify').checked, ackMessage: $('pAck').value,
+      otherPhones: [...f.querySelectorAll('[data-other]')].filter((s) => s.value).map((s) => ({ cameraId: s.dataset.other, do: s.value })) },
+    cooldownMin: Number($('pCooldown').value),
+  };
+  $('policySave').disabled = true;
+  try {
+    current = { ...current, ...(await api(`/api/cameras/${current.cameraId}/policy`, { method: 'PUT', body })) };
+    $('policyMsg').textContent = '✓ Saved. The phone applies it right away.';
+    renderPolicy();
+  } catch (err) { $('policyMsg').textContent = err.message; }
+  $('policySave').disabled = false;
+};
 
 boot();

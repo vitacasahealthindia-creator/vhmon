@@ -76,6 +76,9 @@ class Streamer(private val ctx: Context, private var device: Device, private val
     private val audio = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val actions = PhoneActions(ctx) { post { sendState() } }
     private val announcer = Announcer(ctx) { post { sendState() } }
+    private val watcher = Watcher { kind, msg -> post { sendAlert(kind, msg) } }
+    private var watching = false
+    private val pendingAlerts = mutableListOf<JSONObject>() // raised while offline; sent on reconnect
 
     private var factory: PeerConnectionFactory? = null
     private var adm: JavaAudioDeviceModule? = null
@@ -106,7 +109,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
     @Volatile var lastState: JSONObject? = null; private set
     @Volatile var lastHealth: String = ""; private set
     @Volatile var lastStatus: Pair<String, Kind> = "Starting…" to Kind.NEUTRAL; private set
-    @Volatile var watching = 0; private set
+    @Volatile var viewerCount = 0; private set
 
     fun addListener(l: Listener) { listeners.add(l) }
     fun removeListener(l: Listener) { listeners.remove(l) }
@@ -129,6 +132,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
             adm = JavaAudioDeviceModule.builder(ctx)
                 .setUseHardwareAcousticEchoCanceler(true)
                 .setUseHardwareNoiseSuppressor(false) // keep quiet sounds: breathing, a whimper
+                .setSamplesReadyCallback { s -> watcher.onWebRtcSamples(s.data) } // watching while someone views live
                 .createAudioDeviceModule()
             factory = PeerConnectionFactory.builder()
                 .setAudioDeviceModule(adm)
@@ -137,7 +141,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
                 .createPeerConnectionFactory()
             applySettings(device.settings)
             Alarms.rescheduleAll(ctx)
-            statusTask = exec.scheduleWithFixedDelay({ reportHealth() }, 5, 60, TimeUnit.SECONDS)
+            statusTask = exec.scheduleWithFixedDelay({ reportHealth(); applyWatch(); if (watching) watcher.tick() }, 5, 60, TimeUnit.SECONDS)
             sendState()
             connectWs()
         } catch (t: Throwable) {
@@ -151,6 +155,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
         if (stopped) return@post
         stopped = true
         statusTask?.cancel(false)
+        watcher.stopOwnMic()
         ws?.close(1000, "stopped"); ws = null
         stopMedia()
         actions.release()
@@ -162,7 +167,42 @@ class Streamer(private val ctx: Context, private var device: Device, private val
     }
 
     /** Only used by the notification's "Camera off" button; the camera is started from the web. */
-    fun setCamera(on: Boolean) = post { if (on) startMedia("phone") else stopMedia() }
+    fun setCamera(on: Boolean) = post { if (on) startMedia("phone") else if (!watching) stopMedia() }
+
+    /** The patient pressed "I need help" (screen button or notification). */
+    fun helpPressed() = post {
+        if (!watcher.helpButtonEnabled()) return@post
+        watcher.helpPressed()
+        actions.vibrate()
+        announcer.announce("Help has been requested. Someone has been told.", speak = true)
+    }
+
+    // ---------------------------------------------------------------- watching (policy from the web)
+
+    /** Start/stop on-device watching to match the policy and its hours. */
+    private fun applyWatch() {
+        if (stopped || factory == null) return
+        val want = watcher.shouldWatch()
+        if (want && !watching) {
+            watching = true
+            watcher.reset()
+            if (!streaming) startMedia("watch") else { startedBy = "watch"; autoOff?.cancel(false); videoTrack?.addSink(watcher) }
+            if (peers.isEmpty()) watcher.startOwnMic()
+            Log.i(TAG, "watching on")
+        } else if (!want && watching) {
+            watching = false
+            watcher.stopOwnMic()
+            videoTrack?.removeSink(watcher)
+            if (startedBy == "watch") stopMedia() // on demand again: camera off until switched on from the web
+            Log.i(TAG, "watching off")
+        }
+        sendState()
+    }
+
+    private fun sendAlert(kind: String, message: String) {
+        val m = JSONObject().put("type", "alert").put("kind", kind).put("message", message)
+        if (online) send(m) else { pendingAlerts += m; while (pendingAlerts.size > 20) pendingAlerts.removeAt(0) }
+    }
 
     fun addPreview(sink: VideoSink) = post { previews.add(sink); videoTrack?.addSink(sink) }
     fun removePreview(sink: VideoSink) = post { previews.remove(sink); videoTrack?.removeSink(sink) }
@@ -182,7 +222,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
             cam.initialize(helper, ctx, src.capturerObserver)
             val (w, h) = size(quality)
             cam.startCapture(w, h, 15)
-            videoTrack = f.createVideoTrack("video", src).also { t -> previews.forEach { t.addSink(it) } }
+            videoTrack = f.createVideoTrack("video", src).also { t -> previews.forEach { t.addSink(it) }; if (watching) t.addSink(watcher) }
             val ac = MediaConstraints().apply {
                 mandatory.add(MediaConstraints.KeyValuePair("googEchoCancellation", "true"))
                 mandatory.add(MediaConstraints.KeyValuePair("googNoiseSuppression", "false"))
@@ -205,7 +245,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
     private fun stopMedia() {
         autoOff?.cancel(false); autoOff = null
         peers.keys.toList().forEach { dropPeer(it) }
-        videoTrack?.let { t -> previews.forEach { t.removeSink(it) } }
+        videoTrack?.let { t -> previews.forEach { t.removeSink(it) }; t.removeSink(watcher) }
         runCatching { camera?.stopCapture() }
         camera?.dispose(); camera = null
         videoTrack?.dispose(); videoTrack = null
@@ -261,9 +301,9 @@ class Streamer(private val ctx: Context, private var device: Device, private val
 
     private fun scheduleAutoOff() {
         autoOff?.cancel(false); autoOff = null
-        if (!streaming || startedBy != "remote" || viewersWaiting.isNotEmpty()) return
+        if (!streaming || startedBy != "remote" || watching || viewersWaiting.isNotEmpty()) return
         autoOff = exec.schedule({
-            if (streaming && startedBy == "remote" && viewersWaiting.isEmpty()) { Log.i(TAG, "auto-off: nobody watching"); stopMedia() }
+            if (streaming && startedBy == "remote" && !watching && viewersWaiting.isEmpty()) { Log.i(TAG, "auto-off: nobody watching"); stopMedia() }
         }, AUTO_OFF_MS, TimeUnit.MILLISECONDS)
     }
 
@@ -300,7 +340,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
     private fun onCommand(name: String, value: Any?) {
         Log.i(TAG, "command $name=$value")
         when (name) {
-            "camera" -> if (value == true) startMedia("remote") else stopMedia()
+            "camera" -> if (value == true) startMedia("remote") else if (watching) sendState() /* policy keeps it on */ else stopMedia()
             "flip" -> flip()
             "torch" -> setTorch(value == true)
             "ring" -> actions.ring(value == true)
@@ -334,6 +374,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
         .put("name", device.name).put("personaIcon", device.personaIcon).put("personaName", device.personaName)
         .put("alarms", Alarms.toJson(ctx)).put("canAlarm", true).put("tz", java.util.TimeZone.getDefault().id)
         .put("voices", org.json.JSONArray(announcer.voices))
+        .put("watching", watching).put("helpButton", watcher.helpButtonEnabled())
 
     private fun sendState() {
         if (stopped) return
@@ -356,6 +397,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
                 if (ws !== webSocket) return@post
                 wsRetry = 0; online = true
                 setStatus("Online", Kind.OK)
+                pendingAlerts.forEach { send(it.put("late", true)) }; pendingAlerts.clear()
                 sendState()
                 reportHealth()
             }
@@ -416,6 +458,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
         device = device.copy(name = m.optString("name", device.name), personaIcon = persona.optString("icon", device.personaIcon),
             personaName = persona.optString("name", device.personaName), settings = settings).also { it.save(ctx) }
         applySettings(settings)
+        m.optJSONObject("policy")?.let { watcher.setPolicy(it); applyWatch() }
         sendState()
     }
 
@@ -474,6 +517,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
         }) ?: return
         peer = Peer(pc)
         peers[viewerId] = peer
+        watcher.stopOwnMic() // WebRTC takes the microphone; watching continues on its samples
         earlyCandidates.remove(viewerId)?.let { peer.pending.addAll(it) }
 
         pc.setRemoteDescription(sdpObserver(viewerId, peer, "setRemote") {
@@ -514,10 +558,11 @@ class Streamer(private val ctx: Context, private var device: Device, private val
         pendingOffers.remove(viewerId)
         earlyCandidates.remove(viewerId)
         peers.remove(viewerId)?.pc?.dispose()
+        if (peers.isEmpty() && watching) exec.schedule({ if (peers.isEmpty() && watching && !stopped) watcher.startOwnMic() }, 1, TimeUnit.SECONDS)
         updateViewers()
     }
 
-    private fun updateViewers() { watching = peers.values.count { it.connected }; each { it.onViewers(watching) } }
+    private fun updateViewers() { viewerCount = peers.values.count { it.connected }; each { it.onViewers(viewerCount) } }
 
     private fun signal(to: String, data: JSONObject) = JSONObject().put("type", "signal").put("to", to).put("data", data)
 

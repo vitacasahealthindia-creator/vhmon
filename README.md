@@ -37,6 +37,8 @@ Set these on the host (Render dashboard) or in a local `.env` (git-ignored; see 
 | `SUPABASE_URL` | Supabase project URL |
 | `SUPABASE_PUBLISHABLE_KEY` | Supabase publishable key (given to browsers; RLS blocks it from our tables) |
 | `SUPABASE_SECRET_KEY` | Supabase secret key (**server only**, bypasses RLS) |
+| `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` | web push keys (`npx web-push generate-vapid-keys`); private key server only |
+| `VAPID_SUBJECT` | optional contact for push services, e.g. `mailto:you@example.com` |
 
 Without the Cloudflare vars the server hands out STUN only. That works on the same network and on many
 home broadbands, but often fails between mobile networks (CGNAT).
@@ -62,6 +64,19 @@ API (browser sends `Authorization: Bearer <Supabase access token>`):
 | `GET /api/cameras` · `POST /api/cameras {name, slug?, persona:{type,name}}` | list (with `online`, `streaming`, `phone:{battery, charging, tempC, network, at}`) / add (returns a `pairCode`) |
 | `GET /api/cameras/by-path/:handle/:slug` · `GET/PATCH/DELETE /api/cameras/:id` | one camera |
 | `POST /api/cameras/:id/pair-code` | new code to pair or re-pair a phone |
+
+## Watch policy and alerts
+- `PUT /api/cameras/:id/policy` with `{mode:'on-demand'|'watch', schedule:{always, from, to}, detectors:{noise:{on,
+  sensitivity, seconds}, motion:{on}, inactivity:{on, minutes}, helpButton:{on}}, actions:{notify, otherPhones:[{cameraId,
+  do:'speak'|'ring'}], ackMessage}, cooldownMin}`. It's cleaned by `server/policy.js`, stored in `cameras.settings.policy`
+  and pushed to the phone in `config.policy`. Cameras come back with `policy` and `openAlerts`.
+- phone → server: `{type:'alert', kind, message}` (`noise`, `motion`, `inactivity`, `help`, …). The server stores it
+  (`alerts` table: metadata only), sends `{type:'alert', alert}` to open pages, web push to the owner's devices,
+  and speak/ring commands to the owner's other phones.
+- `GET /api/alerts?cameraId=…`, `POST /api/alerts/:id/ack` (→ `{type:'alert-ack', id}`, and the phone says the
+  policy's `ackMessage`), `POST /api/cameras/:id/test-alert`.
+- Web push: `POST|DELETE /api/push/subscribe` with the browser's PushSubscription. Needs `VAPID_PUBLIC_KEY` /
+  `VAPID_PRIVATE_KEY` (and optional `VAPID_SUBJECT`) on the server.
 
 ## Pairing (the phone)
 `POST /api/pair {code, fullControl?}` → `{cameraId, name, persona, settings, fullControl, deviceToken}`.

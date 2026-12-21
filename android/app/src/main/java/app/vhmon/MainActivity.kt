@@ -130,6 +130,10 @@ class MainActivity : Activity(), Streamer.Listener {
         findViewById<EditText>(R.id.serverInput).setText(Device.lastServer(this) ?: BuildConfig.DEFAULT_SERVER)
         btn(R.id.pairBtn).setOnClickListener { pairWithCode() }
 
+        btn(R.id.helpBtn).setOnClickListener {
+            Vhmon.streamer?.helpPressed()
+            android.widget.Toast.makeText(this, "Help requested. Someone has been told.", android.widget.Toast.LENGTH_LONG).show()
+        }
         btn(R.id.unpairBtn).setOnClickListener {
             AlertDialog.Builder(this).setTitle("Unpair this phone?")
                 .setMessage("It will leave the account. To use it again you need a new code from the web app.")
@@ -208,7 +212,7 @@ class MainActivity : Activity(), Streamer.Listener {
         s.addListener(this)
         onState(s.lastStatus.first, s.lastStatus.second)
         onHealth(s.lastHealth)
-        onViewers(s.watching)
+        onViewers(s.viewerCount)
         s.lastState?.let { onCameraState(it) } ?: render(JSONObject())
     }
 
@@ -230,6 +234,8 @@ class MainActivity : Activity(), Streamer.Listener {
         streaming = state.optBoolean("streaming")
         state.optString("name").takeIf { it.isNotEmpty() }?.let { tv(R.id.camName).text = "${state.optString("personaIcon", "📷")} $it" }
         tv(R.id.liveBanner).visibility = if (streaming) View.VISIBLE else View.GONE
+        btn(R.id.helpBtn).visibility = if (state.optBoolean("helpButton")) View.VISIBLE else View.GONE
+        if (state.optBoolean("watching")) tv(R.id.liveBanner).text = "👁 WATCHING · analysed on this phone"
         tv(R.id.coverText).apply {
             visibility = if (streaming) View.GONE else View.VISIBLE
             text = "Standby: camera off.\nYour web account can turn it on. This phone will chime and show a notification when it does."

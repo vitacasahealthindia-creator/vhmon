@@ -52,6 +52,7 @@
   <!-- Camera list -->
   <main id="listView" hidden>
     <div class="row-between"><h2>Your cameras</h2><button id="addBtn">+ Add camera</button></div>
+    <div class="row-between push-row"><span id="pushStatus" class="muted small-inline"></span><button id="pushBtn" class="ghost small-btn" hidden>🔔 Get alerts on this device</button></div>
     <ul id="camList" class="cards"></ul>
     <p id="emptyMsg" class="muted">No cameras yet. Tap <b>+ Add camera</b>, then open vhmon on the old phone and type the code.</p>
   </main>
@@ -81,6 +82,10 @@
 
   <!-- Live view: /<handle>/<slug> -->
   <section id="liveView" hidden>
+    <div id="alertBanner" class="alert-banner" hidden>
+      <span id="alertBannerText"></span>
+      <button id="alertBannerAck" class="small-btn">✓ Acknowledge</button>
+    </div>
     <div class="topbar">
       <a href="/" class="ghost-link">‹ Cameras</a>
       <span id="liveName"></span>
@@ -144,6 +149,37 @@
       <dl id="phoneFacts"></dl>
     </div>
     <p class="muted small">Recordings are saved only on this device. Keep this page open while recording.</p>
+    <div class="card alerts-card">
+      <div class="row-between"><h3>🚨 Alerts</h3><button id="testAlertBtn" class="ghost small-btn">Send test alert</button></div>
+      <ul id="alertList"></ul>
+      <p id="alertEmpty" class="muted small-inline">No alerts yet.</p>
+    </div>
+
+    <details class="card policy" id="policyBox">
+      <summary><b>🛡️ Watch policy</b> <span id="policySummary" class="muted small-inline"></span></summary>
+      <form id="policyForm">
+        <h4>Camera</h4>
+        <label class="radio"><input type="radio" name="mode" value="on-demand"> <span><b>On demand</b> — camera off until you switch it on from here</span></label>
+        <label class="radio"><input type="radio" name="mode" value="watch"> <span><b>Watch the patient</b> — camera and microphone stay on and are analysed <b>on the phone</b>; nothing is sent unless an alert fires</span></label>
+        <div id="scheduleBox" class="indent">
+          <label class="radio"><input type="radio" name="when" value="always"> Always</label>
+          <label class="radio"><input type="radio" name="when" value="hours"> Only between <input id="pFrom" type="time" class="t"> and <input id="pTo" type="time" class="t"> <span class="muted small-inline">(phone's time)</span></label>
+        </div>
+
+        <h4>Watch for</h4>
+        <div id="detList"></div>
+        <p class="muted small-inline">Coming next (on-device AI): <span id="detSoon"></span></p>
+
+        <h4>When an alert fires</h4>
+        <label class="radio"><input type="checkbox" id="pNotify"> 🔔 Notify me (push on my phones/browsers + banner here)</label>
+        <div id="otherPhones"></div>
+        <label>💬 When I acknowledge, the phone says <input id="pAck" maxlength="200" placeholder="e.g. Help is coming"></label>
+        <label>Don't repeat the same alert for <input id="pCooldown" type="number" min="1" max="120" class="n"> minutes</label>
+        <p class="muted small-inline">SMS, email and phone calls: coming (they need a paid provider).</p>
+        <div class="row"><span id="policyMsg" class="muted small-inline"></span><button id="policySave">Save policy</button></div>
+      </form>
+    </details>
+
     <details class="manage">
       <summary>Manage camera</summary>
       <div class="controls">

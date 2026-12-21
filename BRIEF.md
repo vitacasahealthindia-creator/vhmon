@@ -58,8 +58,21 @@ v1 turns that phone into a camera that the caregiver can watch live, from anywhe
 - **Not optional, whoever starts the camera:** the phone shows its "streaming" notification and banner
   and plays the chime whenever video starts, so people in the room always know.
 
+### Watch policy and alerts (decided 2026-12-21)
+- Per camera, from the web: **On demand** (default: camera off until switched on) or **Watch the patient**
+  (camera + mic stay on, always or between set hours in the phone's time).
+- **All watching runs on the phone.** Only the alert ("loud noise at 02:14") reaches the server; no video,
+  audio or images. The phone's notification says "👁 Watching".
+- Detectors now: loud noise (sensitivity + seconds), movement, no movement for N minutes, and a big
+  "I need help" button for the patient (screen + notification). Next, with on-device AI models: crying,
+  screaming, glass breaking/thud, help words (Hindi/English), fall detection, leaving the bed, faces.
+- Actions: push notification to the owner's phones/browsers (free web push) + banner on open pages;
+  show + speak, or ring, on another vhmon phone in the account; a message the patient's phone says when an
+  alert is acknowledged; cooldown. **SMS, email and calls** come next and need paid providers (to be chosen).
+- Alerts are stored as metadata (kind, message, time, acknowledged) for the history.
+
 ### Out of scope for v1
-Alerts (cry/noise/motion), AI coordinator, Elder/Node/Hybrid roles, voice commands, calling,
+AI coordinator, Elder/Node/Hybrid roles, voice commands, calling,
 WhatsApp, server-side recording, iOS camera app.
 
 ## 3. Key technical choices
@@ -126,7 +139,8 @@ Region is not a requirement. Pick the one closest to the first users.
    on network change, start after reboot, FCM to wake the app if the OS killed it.
 8. **Sharing.** Invite a second caregiver, QR pairing, PWA install polish.
 9. **Pilot with 3–5 homes.** Real babies/patients, real old phones, collect drop and data-use stats.
-10. **Alerts.** Cry/noise/motion detection on the phone, push via FCM.
+10. **Alerts, stage 2.** On-device AI detectors (crying, screaming, help words, falls, bed exit, faces);
+    SMS/email/call actions. _(Stage 1, the watch policy + alert pipeline, was pulled forward and is built.)_
 
 **Later:** server-side recording, more viewers per camera via an SFU.
 

@@ -52,6 +52,14 @@ billed per GB. Check the current numbers on the Realtime pricing page before the
 To change keys later: Render → service → **Environment**. To rotate: create a new TURN key in
 Cloudflare, update Render, then delete the old key in Cloudflare.
 
+## 2b. Alerts (watch policy) setup
+1. Supabase → **SQL Editor**: run `supabase/migrations/20261222000000_alerts.sql` (alerts + push subscriptions).
+   **Do this before deploying the alerts version**, or the camera list will fail.
+2. Generate web-push keys once, on your computer: `cd server && npx web-push generate-vapid-keys`.
+3. Render → **Environment**: add `VAPID_PUBLIC_KEY` and `VAPID_PRIVATE_KEY` (and optionally `VAPID_SUBJECT`
+   = `mailto:<your email>`). The private key goes only there (and your git-ignored `.env`).
+4. After the deploy, `/healthz/full` shows `"push":"on"`.
+
 ## 3. Deploys
 Accounts, cameras and pairing codes live in Supabase, so deploys no longer wipe them. A deploy still
 drops live connections for a few seconds; viewers and vhmon reconnect by themselves. To skip deploys
