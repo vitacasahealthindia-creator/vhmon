@@ -86,8 +86,10 @@ closed with 4401).
   `fullControl` is written to the account.
 - viewer → server: `{type:'command', name, value}` with `camera` true/false, `flip`, `torch` true/false, `ring`
   true/false, `vibrate`, `volume` 0–100, `quality` '480p'/'720p', `say` {text}, `alarm-add`
-  {time:'HH:MM' (phone's local time), label: message ≤200, daily, mode:'speak'|'ring'}, `alarm-remove` id.
-  `state` includes `alarms:[{id, time, label, daily, mode, next}]` and `tz` (the phone's time zone). Forwarded to the phone as
+  {time:'HH:MM' (phone's local time), label: message ≤200, daily, mode:'speak'|'ring', lang}, `alarm-remove` id.
+  `say` and `alarm-add` take `lang` (e.g. 'hi'): the voice the phone speaks in.
+  `state` includes `alarms:[{id, time, label, daily, mode, lang, next}]`, `tz` (the phone's time zone) and
+  `voices` (language codes the phone has a text-to-speech voice for). Forwarded to the phone as
   `{type:'command', name, value, from}` only if the account and the phone both allow full control; otherwise
   the viewer gets `{type:'command-error', name, error}`.
 - server → camera: `{type:'config', name, persona, settings, fullControl}` on connect and after the owner edits the camera.

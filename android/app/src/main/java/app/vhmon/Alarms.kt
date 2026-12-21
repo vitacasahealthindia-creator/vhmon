@@ -19,23 +19,24 @@ import java.util.UUID
  */
 object Alarms {
     /** [label] is the reminder text; [mode] "speak" = show + read aloud, "ring" = loud alarm sound + show. */
-    data class Alarm(val id: String, val time: String, val label: String, val daily: Boolean, val mode: String = "speak")
+    data class Alarm(val id: String, val time: String, val label: String, val daily: Boolean, val mode: String = "speak", val lang: String? = null)
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("vhmon-alarms", Context.MODE_PRIVATE)
 
     fun list(ctx: Context): List<Alarm> = runCatching {
         val a = JSONArray(prefs(ctx).getString("alarms", "[]"))
-        (0 until a.length()).map { i -> a.getJSONObject(i).let { Alarm(it.getString("id"), it.getString("time"), it.optString("label"), it.optBoolean("daily"), it.optString("mode", "speak")) } }
+        (0 until a.length()).map { i -> a.getJSONObject(i).let { Alarm(it.getString("id"), it.getString("time"), it.optString("label"), it.optBoolean("daily"), it.optString("mode", "speak"), it.optString("lang").ifEmpty { null }) } }
     }.getOrDefault(emptyList())
 
     private fun save(ctx: Context, list: List<Alarm>) = prefs(ctx).edit().putString("alarms",
-        JSONArray(list.map { JSONObject().put("id", it.id).put("time", it.time).put("label", it.label).put("daily", it.daily).put("mode", it.mode) }).toString()).apply()
+        JSONArray(list.map { JSONObject().put("id", it.id).put("time", it.time).put("label", it.label).put("daily", it.daily).put("mode", it.mode).put("lang", it.lang ?: "") }).toString()).apply()
 
-    fun add(ctx: Context, time: String, label: String, daily: Boolean, mode: String): Alarm? {
+    fun add(ctx: Context, time: String, label: String, daily: Boolean, mode: String, lang: String?): Alarm? {
         if (!Regex("([01]\\d|2[0-3]):[0-5]\\d").matches(time)) return null
         val list = list(ctx)
         if (list.size >= 30) return null
-        val a = Alarm(UUID.randomUUID().toString().take(8), time, label.trim().take(200), daily, if (mode == "ring") "ring" else "speak")
+        val a = Alarm(UUID.randomUUID().toString().take(8), time, label.trim().take(200), daily, if (mode == "ring") "ring" else "speak",
+            lang?.takeIf { Regex("[a-z]{2,3}(-[A-Z]{2})?").matches(it) })
         save(ctx, list + a)
         schedule(ctx, a)
         return a
@@ -66,7 +67,7 @@ object Alarms {
     }
 
     fun toJson(ctx: Context) = JSONArray(list(ctx).map {
-        JSONObject().put("id", it.id).put("time", it.time).put("label", it.label).put("daily", it.daily).put("mode", it.mode).put("next", next(it))
+        JSONObject().put("id", it.id).put("time", it.time).put("label", it.label).put("daily", it.daily).put("mode", it.mode).put("lang", it.lang ?: JSONObject.NULL).put("next", next(it))
     })
 
     private fun pending(ctx: Context, a: Alarm) = PendingIntent.getBroadcast(ctx, a.id.hashCode(),

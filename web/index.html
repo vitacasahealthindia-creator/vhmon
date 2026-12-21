@@ -117,6 +117,8 @@
         <h3>💬 Message the phone now</h3>
         <form id="sayForm" class="controls wrap">
           <input id="sayText" maxlength="200" required placeholder="e.g. Dinner is ready, coming in 5 minutes">
+          <select id="sayLang" class="lang" title="Language the phone speaks"></select>
+          <button type="button" id="sayTranslate" class="ghost">🌐 Translate</button>
           <button>Send</button>
         </form>
         <h3>⏰ Reminders <span class="muted small-inline" id="phoneTz">(phone's local time)</span></h3>
@@ -124,11 +126,14 @@
         <form id="alarmForm" class="controls wrap">
           <input id="alarmLabel" maxlength="200" required placeholder="Message, e.g. Take vitamin D">
           <input id="alarmTime" type="time" required>
+          <select id="alarmLang" class="lang" title="Language the phone speaks"></select>
+          <button type="button" id="alarmTranslate" class="ghost">🌐 Translate</button>
           <select id="alarmMode"><option value="speak">🗣 Show + read aloud</option><option value="ring">🔔 Ring like an alarm</option></select>
           <label class="inline check"><input id="alarmDaily" type="checkbox" checked> Every day</label>
           <button>Add reminder</button>
         </form>
         <p id="alarmHint" class="muted small"></p>
+        <p id="langHint" class="muted small"></p>
       </div>
       <p id="remoteMsg" class="muted small"></p>
     </div>

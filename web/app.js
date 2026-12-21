@@ -287,6 +287,7 @@ function applyState() {
   if (s.volume !== null && document.activeElement !== $('volume')) $('volume').value = s.volume;
   $('quality').value = s.quality;
   renderAlarms(s);
+  renderVoices();
 }
 
 function renderAlarms(s) {
@@ -295,7 +296,7 @@ function renderAlarms(s) {
     const li = document.createElement('li');
     li.innerHTML = '<span class="grow"><b></b> <span class="muted"></span></span><button class="ghost small-btn">✕</button>';
     li.querySelector('b').textContent = a.time;
-    li.querySelector('.muted').textContent = [a.label, a.mode === 'ring' ? '🔔 ring' : '🗣 speak', a.daily ? 'every day' : 'once', fmtNext(a.next)].filter(Boolean).join(' · ');
+    li.querySelector('.muted').textContent = [a.label, a.mode === 'ring' ? '🔔 ring' : `🗣 ${a.lang ? (LANGS[a.lang] || a.lang).split(' ')[0] : 'speak'}`, a.daily ? 'every day' : 'once', fmtNext(a.next)].filter(Boolean).join(' · ');
     li.querySelector('button').onclick = () => command('alarm-remove', a.id);
     li.querySelector('button').title = 'Delete reminder';
     return li;
@@ -304,14 +305,54 @@ function renderAlarms(s) {
   $('phoneTz').textContent = s.tz ? `(phone's time, ${s.tz})` : "(phone's local time)";
   $('alarmHint').textContent = s.alarms?.length ? '' : 'No reminders yet. Examples: 08:00 "Time to wake up", 09:00 "Take vitamin D", 10:00 "Drink a glass of water". The phone shows the message in big text and reads it aloud.';
 }
+// ---------- Languages: the phone speaks the chosen language; Translate uses the browser's free on-device translator ----------
+const LANGS = { en: 'English', hi: 'हिंदी Hindi', mr: 'मराठी Marathi', bn: 'বাংলা Bengali', gu: 'ગુજરાતી Gujarati', pa: 'ਪੰਜਾਬੀ Punjabi',
+  ta: 'தமிழ் Tamil', te: 'తెలుగు Telugu', kn: 'ಕನ್ನಡ Kannada', ml: 'മലയാളം Malayalam', ur: 'اردو Urdu' };
+const savedLang = localStorage.getItem('speakLang') || 'hi';
+for (const id of ['sayLang', 'alarmLang']) {
+  $(id).replaceChildren(...Object.entries(LANGS).map(([k, v]) => new Option(v, k)));
+  $(id).value = savedLang;
+  $(id).onchange = () => { localStorage.setItem('speakLang', $(id).value); renderVoices(); };
+}
+function renderVoices() {
+  const voices = camState?.voices;
+  for (const id of ['sayLang', 'alarmLang']) for (const o of $(id).options) {
+    const missing = voices && !voices.includes(o.value);
+    o.textContent = LANGS[o.value] + (missing ? ' (no voice on phone)' : '');
+  }
+  const pick = $('sayLang').value;
+  $('langHint').textContent = voices && !voices.includes(pick)
+    ? `The phone has no ${LANGS[pick].split(' ').pop()} voice yet, so it will read in its default language. On the phone: Settings → General management → Text-to-speech → Google → install voice data.`
+    : '';
+}
+
+async function translateInto(inputId, langId, btnId) {
+  const text = $(inputId).value.trim(), target = $(langId).value;
+  if (!text) return;
+  const btn = $(btnId); btn.disabled = true; const label = btn.textContent; btn.textContent = 'Translating…';
+  try {
+    if (!('Translator' in self)) throw new Error('unsupported');
+    const opts = { sourceLanguage: 'en', targetLanguage: target };
+    if ((await Translator.availability(opts)) === 'unavailable') throw new Error('unsupported');
+    const t = await Translator.create(opts);
+    $(inputId).value = (await t.translate(text)).slice(0, 200);
+    $('remoteMsg').textContent = 'Translated on this device. Check it, then send.';
+  } catch {
+    $('remoteMsg').textContent = `This browser can't translate here. Type the message in ${LANGS[target].split(' ').pop()} instead, e.g. with the Google keyboard (Gboard): add the language, then type "dawai le lo" → "दवाई ले लो".`;
+  }
+  btn.disabled = false; btn.textContent = label;
+}
+$('sayTranslate').onclick = () => translateInto('sayText', 'sayLang', 'sayTranslate');
+$('alarmTranslate').onclick = () => translateInto('alarmLabel', 'alarmLang', 'alarmTranslate');
+
 $('sayForm').onsubmit = (e) => {
   e.preventDefault();
-  command('say', { text: $('sayText').value.trim() });
+  command('say', { text: $('sayText').value.trim(), lang: $('sayLang').value });
   $('remoteMsg').textContent = 'Sent. The phone shows it and reads it aloud.'; $('sayText').value = '';
 };
 $('alarmForm').onsubmit = (e) => {
   e.preventDefault();
-  command('alarm-add', { time: $('alarmTime').value, label: $('alarmLabel').value.trim(), daily: $('alarmDaily').checked, mode: $('alarmMode').value });
+  command('alarm-add', { time: $('alarmTime').value, label: $('alarmLabel').value.trim(), daily: $('alarmDaily').checked, mode: $('alarmMode').value, lang: $('alarmLang').value });
   $('alarmLabel').value = '';
 };
 

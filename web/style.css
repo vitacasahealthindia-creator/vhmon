@@ -70,3 +70,4 @@ button.active { background:var(--accent); color:#06140d; border-color:transparen
 .alarms li .grow { flex:1; }
 .alarms input[type=time], .alarms input:not([type]) { width:auto; flex:1 1 30%; margin:0; }
 label.check { flex:0 0 auto; margin:0; } label.check input { width:auto; margin:0; }
+select.lang { width:auto; flex:0 1 auto; margin:0; }

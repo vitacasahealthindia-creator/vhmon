@@ -18,7 +18,8 @@ It speaks the protocol in the root README.
 | Camera2 capture with flashlight, flip, 480p/720p | `TorchCamera.kt` |
 | Ring (even on silent), vibrate, talk-back volume, chime | `PhoneActions.kt` |
 | Reminders scheduled from the web (exact alarms, phone's local time) | `Alarms.kt` |
-| Full-screen big-text reminder over the lock screen + text-to-speech | `Reminder.kt` |
+| Full-screen big-text reminder over the lock screen + text-to-speech in the chosen language; closes after 30 s | `Reminder.kt` |
+| Optional "lock screen" right: screen off again 30 s after a message woke the phone | `ScreenOff.kt` |
 | Phone status: battery, heat, memory, network, location; `health.csv` | `Health.kt` |
 
 Not yet (step 7): per-OEM battery-saver guide, thermal/battery guards, start after reboot, FCM wake-up.
@@ -53,6 +54,8 @@ Or open the `android/` folder in Android Studio and press Run.
    - Do Not Disturb access (optional: "Ring" is heard on silent)
    - "always run in background" (recommended)
    - Alarms on Android 12+ (recommended), so reminders ring on time
+   - "Turn the screen off after messages" (optional device-admin right that can only lock the screen;
+     Unpair gives it back)
 
    Flashlight and vibration need no permission.
 2. **Pair:** on the web, **+ Add camera**, then type the code here and tap **Pair**. The screen states that the

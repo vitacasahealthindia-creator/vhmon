@@ -75,7 +75,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
     private val listeners = CopyOnWriteArraySet<Listener>()
     private val audio = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val actions = PhoneActions(ctx) { post { sendState() } }
-    private val announcer = Announcer(ctx)
+    private val announcer = Announcer(ctx) { post { sendState() } }
 
     private var factory: PeerConnectionFactory? = null
     private var adm: JavaAudioDeviceModule? = null
@@ -307,9 +307,11 @@ class Streamer(private val ctx: Context, private var device: Device, private val
             "vibrate" -> actions.vibrate()
             "volume" -> { (value as? Number)?.let { actions.volume = it.toInt() }; sendState() }
             "quality" -> if (value == "480p" || value == "720p") setQuality(value as String)
-            "alarm-add" -> (value as? JSONObject)?.let { Alarms.add(ctx, it.optString("time"), it.optString("label"), it.optBoolean("daily"), it.optString("mode", "speak")); sendState() }
-            "say" -> (value as? JSONObject)?.optString("text")?.trim()?.takeIf { it.isNotEmpty() }?.let {
-                actions.chime(soft = false); announcer.announce(it.take(200), speak = true)
+            "alarm-add" -> (value as? JSONObject)?.let { Alarms.add(ctx, it.optString("time"), it.optString("label"), it.optBoolean("daily"), it.optString("mode", "speak"), it.optString("lang").ifEmpty { null }); sendState() }
+            "say" -> (value as? JSONObject)?.let { v ->
+                v.optString("text").trim().takeIf { it.isNotEmpty() }?.let {
+                    actions.chime(soft = false); announcer.announce(it.take(200), speak = true, lang = v.optString("lang").ifEmpty { null })
+                }
             }
             "alarm-remove" -> (value as? String)?.let { Alarms.remove(ctx, it); sendState() }
         }
@@ -320,7 +322,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
         val a = Alarms.fired(ctx, id) ?: return@post
         Log.i(TAG, "reminder ${a.mode}: ${a.time} ${a.label}")
         if (a.mode == "ring") actions.ring(true) else actions.chime(soft = false)
-        if (a.label.isNotEmpty() || a.mode == "speak") announcer.announce(a.label.ifEmpty { "Reminder" }, speak = a.mode == "speak")
+        if (a.label.isNotEmpty() || a.mode == "speak") announcer.announce(a.label.ifEmpty { "Reminder" }, speak = a.mode == "speak", lang = a.lang)
         sendState()
     }
 
@@ -331,6 +333,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
         .put("quality", quality).put("startedBy", startedBy ?: JSONObject.NULL)
         .put("name", device.name).put("personaIcon", device.personaIcon).put("personaName", device.personaName)
         .put("alarms", Alarms.toJson(ctx)).put("canAlarm", true).put("tz", java.util.TimeZone.getDefault().id)
+        .put("voices", org.json.JSONArray(announcer.voices))
 
     private fun sendState() {
         if (stopped) return

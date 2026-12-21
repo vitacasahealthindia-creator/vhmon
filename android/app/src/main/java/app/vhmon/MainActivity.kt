@@ -70,6 +70,9 @@ class MainActivity : Activity(), Streamer.Listener {
             if (Build.VERSION.SDK_INT >= 31) Perm("Alarms", "So alarms set from the web ring on time. Recommended.", false,
                 { Alarms.canExact(this) },
                 { startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName"))) }) else null,
+            Perm("Turn the screen off after messages", "Screen goes dark 30 s after a message or reminder. Optional.", false,
+                { ScreenOff.allowed(this) },
+                { startActivity(ScreenOff.requestIntent(this)) }),
             Perm("Flashlight and vibration", "No permission needed.", false, { true }, {}),
         )
     }
@@ -130,7 +133,7 @@ class MainActivity : Activity(), Streamer.Listener {
         btn(R.id.unpairBtn).setOnClickListener {
             AlertDialog.Builder(this).setTitle("Unpair this phone?")
                 .setMessage("It will leave the account. To use it again you need a new code from the web app.")
-                .setPositiveButton("Unpair") { _, _ -> detach(); VhmonService.stop(this); Device.clear(this); Device.setSetupDone(this); device = null; showScreen() }
+                .setPositiveButton("Unpair") { _, _ -> detach(); VhmonService.stop(this); Device.clear(this); Device.setSetupDone(this); ScreenOff.release(this); device = null; showScreen() }
                 .setNegativeButton("Cancel", null).show()
         }
     }
@@ -149,7 +152,8 @@ class MainActivity : Activity(), Streamer.Listener {
         when (flowStep) {
             2 -> { flowStep = 3; if (!nm.isNotificationPolicyAccessGranted) { startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)); return } }
         }
-        if (flowStep == 3) { flowStep = 0; if (!pm.isIgnoringBatteryOptimizations(packageName)) askBattery() }
+        if (flowStep == 3) { flowStep = 4; if (!pm.isIgnoringBatteryOptimizations(packageName)) { askBattery(); return } }
+        if (flowStep == 4) { flowStep = 0; if (!ScreenOff.allowed(this)) startActivity(ScreenOff.requestIntent(this)) }
     }
 
     override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, results: IntArray) {

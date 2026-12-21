@@ -247,6 +247,9 @@ function firstMessage(ws, ms) {
   });
 }
 
+// Spoken language for messages/reminders: a BCP-47 code like 'hi' or 'en-IN' (the phone's text-to-speech voice).
+const isLang = (l) => l === undefined || (typeof l === 'string' && /^[a-z]{2,3}(-[A-Z]{2})?$/.test(l));
+
 // Remote control (BRIEF §2): commands the web may send when the phone allowed full control.
 // value checks keep junk away from the phone; the phone checks consent again before obeying.
 const COMMANDS = {
@@ -261,9 +264,9 @@ const COMMANDS = {
   'alarm-add': (v) => !!v && typeof v === 'object' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v.time)
     && (v.label === undefined || (typeof v.label === 'string' && v.label.length <= 200))
     && (v.daily === undefined || typeof v.daily === 'boolean')
-    && (v.mode === undefined || v.mode === 'speak' || v.mode === 'ring'),
+    && (v.mode === undefined || v.mode === 'speak' || v.mode === 'ring') && isLang(v.lang),
   // Show and read a message on the phone now.
-  say: (v) => !!v && typeof v === 'object' && typeof v.text === 'string' && v.text.trim().length > 0 && v.text.length <= 200,
+  say: (v) => !!v && typeof v === 'object' && typeof v.text === 'string' && v.text.trim().length > 0 && v.text.length <= 200 && isLang(v.lang),
   'alarm-remove': (v) => typeof v === 'string' && /^[a-z0-9-]{1,40}$/i.test(v),
 };
 const cameraState = new Map(); // cameraId -> last {streaming, torch, ...} reported by the phone
@@ -323,10 +326,12 @@ function pickState(s) {
     alarms: Array.isArray(s.alarms) ? s.alarms.slice(0, 20).filter((a) => a && typeof a.id === 'string').map((a) => ({
       id: String(a.id).slice(0, 40), time: /^\d{2}:\d{2}$/.test(a.time) ? a.time : '??:??',
       label: typeof a.label === 'string' ? a.label.slice(0, 200) : '', daily: a.daily === true, mode: a.mode === 'ring' ? 'ring' : 'speak',
+      lang: isLang(a.lang) && a.lang ? a.lang : null,
       next: Number.isFinite(a.next) ? a.next : null,
     })) : [],
     canAlarm: s.canAlarm !== false,
     tz: typeof s.tz === 'string' ? s.tz.slice(0, 64) : null,
+    voices: Array.isArray(s.voices) ? s.voices.filter((l) => typeof l === 'string' && isLang(l)).slice(0, 30) : null,
   };
 }
 

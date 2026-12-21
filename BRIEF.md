@@ -44,6 +44,13 @@ v1 turns that phone into a camera that the caregiver can watch live, from anywhe
 - **Messages and reminders:** type a message and send it now, or schedule it (e.g. 08:00 "Time to wake up",
   09:00 "Take vitamin D", 10:00 "Drink water"; once or every day). At that time the phone shows it full screen
   in big text, even when locked, and reads it aloud (or rings like an alarm). Times are the phone's local time.
+- **Languages:** each message/reminder has a spoken language (English, Hindi, Marathi, Bengali, Gujarati,
+  Punjabi, Tamil, Telugu, Kannada, Malayalam, Urdu), read by the phone's own text-to-speech; the web marks
+  languages the phone has no voice for. Translation is free-first (decided 2026-12-21): the browser's
+  on-device translator where available, otherwise the user types in that language. A paid translation
+  API can be added later.
+- Messages close after 30 s; if the screen was off when one arrived, vhmon turns it off again (optional
+  "lock screen" device-admin right asked during setup).
 - A camera turned on from the web turns itself off 2 minutes after the last viewer leaves.
 - **Phone status for the owner:** battery, charging, temperature, network (Wi-Fi/mobile), uptime, and the
   phone's location (only if allowed during setup) with a Google Maps link. Passed through live to the
