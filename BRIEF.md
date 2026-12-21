@@ -75,7 +75,10 @@ v1 turns that phone into a camera that the caregiver can watch live, from anywhe
   screaming, glass breaking/thud, help words (Hindi/English), fall detection, leaving the bed, faces.
 - Actions: push notification to the owner's phones/browsers (free web push) + banner on open pages;
   show + speak, or ring, on another vhmon phone in the account; a message the patient's phone says when an
-  alert is acknowledged; cooldown. **SMS, email and calls** come next and need paid providers (to be chosen).
+  alert is acknowledged; cooldown.
+- **Phase 1 alert channel = push notifications only** (decided 2026-12-21). Web push to the viewer's browser/PWA;
+  on Android, Chrome delivers it through FCM, so no Firebase project or native viewer app is needed. SMS, email and
+  calls are parked for later (paid providers).
 - Alerts are stored as metadata (kind, message, time, acknowledged) for the history.
 
 ### Out of scope for v1
