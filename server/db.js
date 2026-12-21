@@ -8,7 +8,26 @@ const SECRET_KEY = process.env.SUPABASE_SECRET_KEY || '';        // server only,
 const PUBLISHABLE_KEY = process.env.SUPABASE_PUBLISHABLE_KEY || ''; // safe for browsers by design
 const PAIR_CODE_TTL_MS = 10 * 60 * 1000;
 
-const configured = !!(SUPABASE_URL && SECRET_KEY && PUBLISHABLE_KEY);
+// Catch the common mix-up (the public key pasted as the secret one) at startup, with a clear message.
+// Never logs key values, only which kind of key was found.
+function keyKind(k) {
+  if (!k) return 'empty';
+  if (k.startsWith('sb_secret_')) return 'secret';
+  if (k.startsWith('sb_publishable_')) return 'publishable';
+  if (k.startsWith('eyJ')) {
+    try { const role = JSON.parse(Buffer.from(k.split('.')[1], 'base64url').toString()).role; return role === 'service_role' ? 'secret' : role === 'anon' ? 'publishable' : `jwt:${role}`; }
+    catch { return 'unknown'; }
+  }
+  return 'unknown';
+}
+const keyProblem = (SECRET_KEY || PUBLISHABLE_KEY) && (
+  SECRET_KEY === PUBLISHABLE_KEY ? 'SUPABASE_SECRET_KEY and SUPABASE_PUBLISHABLE_KEY have the same value'
+  : keyKind(SECRET_KEY) !== 'secret' ? `SUPABASE_SECRET_KEY is ${keyKind(SECRET_KEY) === "empty" ? "empty" : `a ${keyKind(SECRET_KEY)} key`}; it must be the secret (sb_secret_… or legacy service_role) key`
+  : keyKind(PUBLISHABLE_KEY) !== 'publishable' ? `SUPABASE_PUBLISHABLE_KEY is ${keyKind(PUBLISHABLE_KEY) === "empty" ? "empty" : `a ${keyKind(PUBLISHABLE_KEY)} key`}; it must be the publishable (sb_publishable_… or legacy anon) key`
+  : null);
+if (keyProblem) console.error(`Supabase config error: ${keyProblem}. Accounts are disabled until this is fixed.`);
+
+const configured = !!(SUPABASE_URL && SECRET_KEY && PUBLISHABLE_KEY) && !keyProblem;
 const sb = configured ? createClient(SUPABASE_URL, SECRET_KEY, { auth: { persistSession: false, autoRefreshToken: false } }) : null;
 
 const hash = (t) => crypto.createHash('sha256').update(String(t)).digest('hex');
@@ -177,7 +196,7 @@ const forgetCamera = (cameraId) => camCache.delete(cameraId);
 const checkDevice = (cam, token) => !!cam && safeEq(cam.device_token_hash, token && hash(token));
 
 module.exports = {
-  configured, PUBLISHABLE_KEY, SUPABASE_URL, PERSONAS, UserError,
+  configured, keyProblem, PUBLISHABLE_KEY, SUPABASE_URL, PERSONAS, UserError,
   userFromToken, getProfile, setHandle,
   listCameras, getOwnedCamera, getCameraByPath, createCamera, updateCamera, deleteCamera, publicCamera,
   newPairCode, redeemPairCode, getCamera, forgetCamera, checkDevice,

@@ -168,7 +168,7 @@ app.get('/healthz/full', async (_req, res) => {
     try { turn = (await cloudflareIce()).some((s) => s.credential) ? 'ok' : 'no-relay-servers'; }
     catch (e) { turn = `error: ${e.message}`; }
   }
-  let database = 'off';
+  let database = db.keyProblem ? `error: ${db.keyProblem}` : 'off'; // names the mix-up, never a key
   if (db.configured) {
     try { await db.getCamera('00000000-0000-0000-0000-000000000000', { fresh: true }); database = 'ok'; }
     catch (e) { database = `error: ${e.message}`; }
