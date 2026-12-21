@@ -153,3 +153,8 @@ dl.facts { display:grid; grid-template-columns:max-content 1fr; gap:.5rem 1rem; 
 dl.facts dt { color:var(--muted); } dl.facts dd { margin:0; word-break:break-all; }
 .danger-zone { border:1px solid #5a2326; }
 button.danger { background:var(--danger); color:#fff; }
+.tile-ctl.right { left:auto; right:.5rem; bottom:2.1rem; }
+.tile .thumb:fullscreen, .tile .thumb:-webkit-full-screen { aspect-ratio:auto; width:100vw; height:100vh; border-radius:0; background:#000; }
+.tile .thumb:fullscreen video, .tile .thumb:-webkit-full-screen video { object-fit:contain; }
+.tile .thumb:fullscreen .tile-ctl button { width:3rem; height:3rem; font-size:1.4rem; }
+.tile .thumb:fullscreen .tile-ctl.right { bottom:1rem; } .tile .thumb:fullscreen .chip.br { bottom:4.5rem; }

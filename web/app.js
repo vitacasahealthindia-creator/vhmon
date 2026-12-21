@@ -148,6 +148,21 @@ async function renderList() {
 }
 function closeTiles() { for (const t of tiles.values()) { t.live.close(); t.li.remove(); } tiles.clear(); }
 
+// Full screen on the tile itself (its controls stay on top). iPhone Safari can only full-screen the video.
+const isFullscreen = (el) => (document.fullscreenElement || document.webkitFullscreenElement) === el;
+function toggleFullscreen(el, video) {
+  if (isFullscreen(el)) return (document.exitFullscreen || document.webkitExitFullscreen)?.call(document);
+  if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
+  else if (el.webkitRequestFullscreen) el.webkitRequestFullscreen();
+  else video.webkitEnterFullscreen?.();
+}
+document.addEventListener('fullscreenchange', () => tiles.forEach((t) => t.live.render()));
+document.addEventListener('webkitfullscreenchange', () => tiles.forEach((t) => t.live.render()));
+
+// ▶ Play all: turn on every online camera so the whole grid plays at once.
+$('playAllBtn').onclick = () => tiles.forEach((t) => { if (t.live.online && !t.live.isLive()) t.live.turnOn(); });
+function updatePlayAll() { $('playAllBtn').hidden = ![...tiles.values()].some((t) => t.live.online && !t.live.isLive() && !t.live.turningOn); }
+
 function makeTile(c) {
   const li = document.createElement('li');
   li.className = 'tile';
@@ -159,6 +174,10 @@ function makeTile(c) {
         <button data-c="flip" title="Flip camera">🔄</button>
         <button data-c="back" title="Back light">🔦</button>
         <button data-c="front" title="Front light">💡</button>
+      </div>
+      <div class="tile-ctl right" hidden>
+        <button data-c="sound" title="Sound">🔇</button>
+        <button data-c="full" title="Full screen">⛶</button>
       </div>
     </div>
     <div class="meta"><span class="avatar"></span><div class="info"><b></b><small class="l1"></small><small class="l2"></small></div>
@@ -172,13 +191,15 @@ function makeTile(c) {
     if (t.live.isLive()) go(t.cam.url); else if (!t.live.online) go(t.cam.url);
   };
   li.querySelector('.play').onclick = (e) => { e.stopPropagation(); t.live.turnOn(); };
-  li.querySelector('.tile-ctl').onclick = (e) => {
+  li.querySelectorAll('.tile-ctl').forEach((bar) => { bar.onclick = (e) => {
     e.stopPropagation();
     const c2 = e.target.closest('[data-c]')?.dataset.c; const st = t.live.state || {};
     if (c2 === 'flip') t.live.command('flip');
     if (c2 === 'back') t.live.command('torch', !st.torch);
     if (c2 === 'front') t.live.command('frontLight', !st.frontLight);
-  };
+    if (c2 === 'sound') { t.live.video.muted = !t.live.video.muted; t.live.video.play().catch(() => {}); t.live.render(); }
+    if (c2 === 'full') toggleFullscreen(thumb, t.live.video);
+  }; });
   li.querySelector('.dots').onclick = (e) => { e.stopPropagation(); openMenu(e.currentTarget, t.cam); };
   return t;
 }
@@ -267,12 +288,16 @@ class TileLive {
     li.classList.toggle('is-live', live && this.connected);
     li.querySelector('.play').hidden = !paired || !this.online || live || this.turningOn;
     li.querySelector('.tile-ctl').hidden = !paired || !this.online;
+    li.querySelector('.tile-ctl.right').hidden = !live || !this.connected;
+    li.querySelector('[data-c=sound]').textContent = this.video.muted ? '🔇' : '🔊';
+    li.querySelector('[data-c=full]').textContent = isFullscreen(li.querySelector('.thumb')) ? '🗗' : '⛶';
     const ctl = li.querySelector('.tile-ctl');
     ctl.querySelector('[data-c=flip]').disabled = !live;
     ctl.querySelector('[data-c=back]').classList.toggle('active', !!s.torch);
     ctl.querySelector('[data-c=back]').disabled = s.hasTorch === false;
     ctl.querySelector('[data-c=front]').classList.toggle('active', !!s.frontLight);
     ctl.querySelector('[data-c=front]').title = s.frontLed ? 'Front light' : 'Front light (phone screen)';
+    updatePlayAll();
   }
 }
 
