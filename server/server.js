@@ -8,6 +8,7 @@ const { WebSocketServer } = require('ws');
 const db = require('./db');
 const policy = require('./policy');
 const webpush = require('web-push');
+const limits = require('./limits');
 
 const PORT = Number(process.env.PORT || 8080);
 // Cloudflare TURN: set these on the host only (Render dashboard). Never commit them.
@@ -24,6 +25,7 @@ if (pushReady) webpush.setVapidDetails(process.env.VAPID_SUBJECT || 'https://vhm
 
 const app = express();
 app.use(express.json({ limit: '32kb' }));
+app.use('/api', limits.limit(limits.apiPerIp));
 app.use(express.static(WEB));
 // supabase-js for the browser, served from our own origin (no third-party CDN).
 app.get('/vendor/supabase.js', (_req, res) => res.sendFile(require.resolve('@supabase/supabase-js/dist/umd/supabase.js')));
@@ -89,7 +91,7 @@ app.get('/api/cameras', signedIn, route(async (req, res) => {
   res.json(cams.map((c) => ({ ...withStatus(c, profile?.handle), openAlerts: open[c.id] || 0 })));
 }));
 
-app.post('/api/cameras', signedIn, route(async (req, res) => {
+app.post('/api/cameras', signedIn, limits.limit(limits.newCodePerUser, (req) => req.user.id), route(async (req, res) => {
   const profile = await db.getProfile(req.user.id);
   if (!profile?.handle) throw new db.UserError('Choose your handle first.', 409);
   const cam = await db.createCamera(req.user.id, req.body || {});
@@ -153,7 +155,7 @@ app.post('/api/alerts/:id/ack', signedIn, route(async (req, res) => {
 }));
 
 // Try the whole alert path (push, other phones) without waiting for a real event.
-app.post('/api/cameras/:id/test-alert', signedIn, route(async (req, res) => {
+app.post('/api/cameras/:id/test-alert', signedIn, limits.limit(limits.testAlertPerUser, (req) => req.user.id, 'Too many test alerts. Wait a minute.'), route(async (req, res) => {
   const cam = await db.getOwnedCamera(req.user.id, req.params.id);
   if (!cam) return res.status(404).json({ error: 'Camera not found.' });
   res.json(await raiseAlert(cam.id, 'test', 'Test alert from the web app', { bypassCooldown: true }));
@@ -170,16 +172,19 @@ app.delete('/api/push/subscribe', signedIn, route(async (req, res) => {
 }));
 
 // New code to pair (or re-pair) a phone with this camera.
-app.post('/api/cameras/:id/pair-code', signedIn, route(async (req, res) => {
+app.post('/api/cameras/:id/pair-code', signedIn, limits.limit(limits.newCodePerUser, (req) => req.user.id), route(async (req, res) => {
   const pair = await db.newPairCode(req.user.id, req.params.id);
   if (!pair) return res.status(404).json({ error: 'Camera not found.' });
   res.json({ pairCode: pair.code, expiresInSec: pair.expiresInSec });
 }));
 
 // ---- pairing (the phone; no account needed, the code is the proof) ------------
-app.post('/api/pair', route(async (req, res) => {
+app.post('/api/pair', limits.limit(limits.pairPerIp, limits.ipOf, 'Too many pairing attempts. Wait 10 minutes and try again.'), route(async (req, res) => {
+  if (limits.pairFailsGlobal.hits.get('all')?.n > limits.pairFailsGlobal.max && limits.pairFailsGlobal.hits.get('all').reset > Date.now()) {
+    return res.status(429).json({ error: 'Pairing is busy. Please try again in a few minutes.' });
+  }
   const r = await db.redeemPairCode(req.body?.code, req.body?.fullControl === true);
-  if (!r) return res.status(400).json({ error: 'Code is wrong or expired' });
+  if (!r) { limits.pairFailsGlobal.hit('all'); return res.status(400).json({ error: 'Code is wrong or expired' }); }
   db.forgetCamera(r.cam.id);
   cameraInfo.delete(r.cam.id); // the old phone's battery/location must not show for the new one
   cameraSockets.get(r.cam.id)?.close(4401, 'paired to another phone'); // the old phone's token is now invalid
@@ -235,6 +240,10 @@ app.get('/api/ice', route(async (req, res) => {
 }));
 
 app.get('/healthz', (_req, res) => res.send('ok'));
+// Shows callers which address the rate limits see for them (their own IP only), to verify proxy headers.
+app.get('/healthz/me', (req, res) => res.set('Cache-Control', 'no-store').json({
+  ip: limits.ipOf(req), from: req.headers['cf-connecting-ip'] ? 'cf-connecting-ip' : req.headers['true-client-ip'] ? 'true-client-ip' : 'socket',
+}));
 
 // Deeper check for uptime monitors: is TURN usable, is the DB reachable? 503 if either is broken.
 // Uses the cached TURN credentials, so polling it doesn't hit Cloudflare each time. No secrets or IDs.
@@ -286,6 +295,8 @@ const viewersOf = (id) => viewerSockets.get(id) || new Map();
 const parse = (raw) => { try { return JSON.parse(raw); } catch { return null; } };
 
 wss.on('connection', async (ws, req) => {
+  const ip = limits.clientIp(req.headers, req.socket.remoteAddress);
+  if (!limits.wsPerIp.hit(ip)) return ws.close(4429, 'too many connections');
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
   ws.on('error', () => {});

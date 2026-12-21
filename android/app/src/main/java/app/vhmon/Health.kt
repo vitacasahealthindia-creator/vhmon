@@ -122,11 +122,13 @@ class Health(private val ctx: Context) {
     fun appendCsv(s: JSONObject) {
         val f = csv ?: return
         runCatching {
-            if (f.length() > 2_000_000) f.renameTo(File(f.parentFile, "health.old.csv"))
-            if (!f.exists()) f.writeText("time,tempC,battery,charging,pssMb,availMb,lowMemory,thermal,online,viewers,wsDrops,peerFails\n")
+            val header = "time,tempC,battery,charging,pssMb,availMb,lowMemory,thermal,online,viewers,wsDrops,peerFails,streaming"
+            // Start a new file when it gets big or its columns changed (older vhmon versions).
+            if (f.exists() && (f.length() > 2_000_000 || f.bufferedReader().use { it.readLine() } != header)) f.renameTo(File(f.parentFile, "health.old.csv"))
+            if (!f.exists()) f.writeText(header + "\n")
             val t = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).format(Date())
             f.appendText(listOf(t, s["tempC"], s["battery"], s["charging"], s["pssMb"], s["availMb"], s["lowMemory"],
-                s["thermal"], s["online"], s["viewers"], s["wsDrops"], s["peerFails"]).joinToString(",") + "\n")
+                s["thermal"], s["online"], s["viewers"], s["wsDrops"], s["peerFails"], s.optBoolean("streaming")).joinToString(",") + "\n")
         }.onFailure { Log.w("vhmon", "health.csv: ${it.message}") }
     }
 }

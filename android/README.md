@@ -95,26 +95,23 @@ It holds only numbers: no video, audio, images or location.
 Not tested yet: the flashlight (the emulator has none), and a real phone overnight.
 
 ## Overnight test (BRIEF step 6): Galaxy S9+ and an old Xiaomi/MIUI phone
-Goal: does a bare vhmon last a night (BRIEF risks 1 and 2)? How hot does it get, does memory
-grow, and how often does it drop?
+Goal: does vhmon, as really used (screen locked, watching, alerts on), last a night? Heat, memory, drops.
 
-Before
-- [ ] Note phone model, MIUI + Android version, RAM, battery health if shown, room temperature.
-- [ ] **Night 1: change no battery settings.** This tells us how much step 4 must fight MIUI.
-- [ ] Plug the charger in. Put the phone where it will watch (not on a pillow or blanket: heat).
-- [ ] Wi-Fi on (home Wi-Fi is the normal setup).
-- [ ] Open vhmon, finish setup and pairing (allow full control). On a viewer, turn the camera on and check
-      Live, sound and Talk. Then **lock the phone's screen**: it must keep streaming.
-- [ ] Worst case for heat: leave one viewer watching all night, e.g. a laptop on the same Wi-Fi
-      (direct, so no mobile data or TURN cost). If you can't, open the viewer a few times during the night.
-- [ ] Lock the screen and leave it.
+Before (evening)
+- [ ] Update vhmon (USB: `adb install -r …`) and note: phone model, Android version, RAM, room temperature.
+- [ ] Charger plugged in; phone placed where it will watch (not on a pillow or blanket: heat). Wi-Fi on.
+- [ ] Web: the device's **⋮ → Watch policy**: **Watch the patient**, **Always**, with Loud noise + Movement on,
+      🔔 Notify me on. On your own phone: **🔔 Get alerts on this device**.
+- [ ] Check it works: the tile plays live; clap → a noise alert arrives as a push notification on your phone.
+- [ ] **Lock the camera phone's screen** and leave it. Night 1: no extra battery settings beyond vhmon's setup.
+- [ ] Worst case for heat (optional): leave a laptop on the same Wi-Fi with the home page open, so the tile plays all night.
 
 Morning
-- [ ] Is vhmon still on screen and **Online**? If not, what's showing (home screen, "app stopped", phone rebooted)?
-- [ ] Open the viewer: does it go Live? Write down the "Phone:" line (uptime, max temp, drops).
-- [ ] Tap the phone to wake it and write down its health line (max memory, free RAM, thermal).
-- [ ] Touch test: is the phone warm, hot, or too hot to hold? Has the battery bulged (old phones always on charge)?
-- [ ] `adb pull` the `health.csv` and send it to me with the notes above.
+- [ ] Web: is the tile **● LIVE / 👁 watching**? Phone panel: running time, max temperature, drops.
+- [ ] How many alerts came in overnight, and were they real (true) or noise (false alarms)?
+- [ ] Touch test: warm / hot / too hot to hold? Battery swollen?
+- [ ] Phone on USB, then: `node tools/health-report.js` (prints the night's summary: gaps = vhmon was closed,
+      temperature, memory growth, drops). Send me its output and your notes.
 
-Night 2 (only if night 1 failed): MIUI Settings → Apps → vhmon → **Autostart ON**, **Battery saver: No restrictions**,
-and lock vhmon in the recent-apps screen (pull down on its card → lock icon). Repeat.
+Night 2 (only if night 1 had gaps): on Xiaomi/MIUI set vhmon **Autostart ON**, **Battery saver: No restrictions**,
+lock vhmon in recent apps; on Samsung: Settings → Battery → Background usage limits → **Never sleeping apps** → add vhmon.
