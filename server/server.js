@@ -257,6 +257,14 @@ const COMMANDS = {
   vibrate: (v) => v === undefined || v === null,
   volume:  (v) => Number.isInteger(v) && v >= 0 && v <= 100, // talk-back loudness, %
   quality: (v) => v === '480p' || v === '720p',
+  // Reminder on the phone at its local time: {time:'HH:MM', label?: text, daily?, mode?: 'speak'|'ring'}; remove by id.
+  'alarm-add': (v) => !!v && typeof v === 'object' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v.time)
+    && (v.label === undefined || (typeof v.label === 'string' && v.label.length <= 200))
+    && (v.daily === undefined || typeof v.daily === 'boolean')
+    && (v.mode === undefined || v.mode === 'speak' || v.mode === 'ring'),
+  // Show and read a message on the phone now.
+  say: (v) => !!v && typeof v === 'object' && typeof v.text === 'string' && v.text.trim().length > 0 && v.text.length <= 200,
+  'alarm-remove': (v) => typeof v === 'string' && /^[a-z0-9-]{1,40}$/i.test(v),
 };
 const cameraState = new Map(); // cameraId -> last {streaming, torch, ...} reported by the phone
 // Latest phone status (battery, temp, network, location) — memory only, never written to the DB.
@@ -312,6 +320,13 @@ function pickState(s) {
     volume: Number.isInteger(s.volume) ? Math.max(0, Math.min(100, s.volume)) : null,
     quality: s.quality === '720p' ? '720p' : '480p',
     startedBy: s.startedBy === 'remote' ? 'remote' : s.startedBy === 'phone' ? 'phone' : null,
+    alarms: Array.isArray(s.alarms) ? s.alarms.slice(0, 20).filter((a) => a && typeof a.id === 'string').map((a) => ({
+      id: String(a.id).slice(0, 40), time: /^\d{2}:\d{2}$/.test(a.time) ? a.time : '??:??',
+      label: typeof a.label === 'string' ? a.label.slice(0, 200) : '', daily: a.daily === true, mode: a.mode === 'ring' ? 'ring' : 'speak',
+      next: Number.isFinite(a.next) ? a.next : null,
+    })) : [],
+    canAlarm: s.canAlarm !== false,
+    tz: typeof s.tz === 'string' ? s.tz.slice(0, 64) : null,
   };
 }
 

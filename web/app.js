@@ -277,7 +277,7 @@ function applyState() {
   $('noRemote').hidden = !camOnline || !s || remote;
   if (!s) return;
   $('camOffBtn').hidden = !streaming;
-  $('torchBtn').disabled = !s.hasTorch || !streaming;
+  $('torchBtn').disabled = !s.hasTorch; // works with the camera off too (night light)
   $('torchBtn').title = s.hasTorch ? '' : 'This phone has no flashlight on this camera';
   $('torchBtn').classList.toggle('active', s.torch);
   $('torchBtn').textContent = s.torch ? '🔦 Light on' : '🔦 Light';
@@ -286,8 +286,34 @@ function applyState() {
   $('flipBtn').disabled = !streaming;
   if (s.volume !== null && document.activeElement !== $('volume')) $('volume').value = s.volume;
   $('quality').value = s.quality;
-  $('remoteMsg').textContent = s.startedBy === 'remote' ? 'Camera was turned on from here. The phone shows it is streaming.' : '';
+  renderAlarms(s);
 }
+
+function renderAlarms(s) {
+  const fmtNext = (t) => { if (!t) return ''; const d = Math.round((t - Date.now()) / 60000); return d < 60 ? `in ${d} min` : `in ${Math.floor(d / 60)} h ${d % 60} min`; };
+  $('alarmList').replaceChildren(...(s.alarms || []).map((a) => {
+    const li = document.createElement('li');
+    li.innerHTML = '<span class="grow"><b></b> <span class="muted"></span></span><button class="ghost small-btn">✕</button>';
+    li.querySelector('b').textContent = a.time;
+    li.querySelector('.muted').textContent = [a.label, a.mode === 'ring' ? '🔔 ring' : '🗣 speak', a.daily ? 'every day' : 'once', fmtNext(a.next)].filter(Boolean).join(' · ');
+    li.querySelector('button').onclick = () => command('alarm-remove', a.id);
+    li.querySelector('button').title = 'Delete reminder';
+    return li;
+  }));
+  $('alarmList').replaceChildren(...[...$('alarmList').children].sort((x, y) => x.querySelector('b').textContent.localeCompare(y.querySelector('b').textContent)));
+  $('phoneTz').textContent = s.tz ? `(phone's time, ${s.tz})` : "(phone's local time)";
+  $('alarmHint').textContent = s.alarms?.length ? '' : 'No reminders yet. Examples: 08:00 "Time to wake up", 09:00 "Take vitamin D", 10:00 "Drink a glass of water". The phone shows the message in big text and reads it aloud.';
+}
+$('sayForm').onsubmit = (e) => {
+  e.preventDefault();
+  command('say', { text: $('sayText').value.trim() });
+  $('remoteMsg').textContent = 'Sent. The phone shows it and reads it aloud.'; $('sayText').value = '';
+};
+$('alarmForm').onsubmit = (e) => {
+  e.preventDefault();
+  command('alarm-add', { time: $('alarmTime').value, label: $('alarmLabel').value.trim(), daily: $('alarmDaily').checked, mode: $('alarmMode').value });
+  $('alarmLabel').value = '';
+};
 
 function command(name, value) {
   $('remoteMsg').textContent = '';

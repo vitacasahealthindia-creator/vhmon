@@ -18,7 +18,6 @@ import android.view.View
 import android.widget.Button
 import android.widget.EditText
 import android.widget.LinearLayout
-import android.widget.Switch
 import android.widget.TextView
 import org.json.JSONObject
 import org.webrtc.RendererCommon
@@ -38,10 +37,8 @@ class MainActivity : Activity(), Streamer.Listener {
     private var streaming = false
     private var previewOn = false
     private var flowStep = 0 // "Allow all" walks through the settings screens one by one
-    private var settingSwitch = false // true while we update the switch from the phone's state
 
     private val preview by lazy { findViewById<SurfaceViewRenderer>(R.id.preview) }
-    private val remoteSwitch by lazy { findViewById<Switch>(R.id.remoteSwitch) }
     private fun tv(id: Int) = findViewById<TextView>(id)
     private fun btn(id: Int) = findViewById<Button>(id)
 
@@ -70,6 +67,9 @@ class MainActivity : Activity(), Streamer.Listener {
             Perm("Keep running in the background", "Stops battery saving from closing vhmon at night. Recommended.", false,
                 { pm.isIgnoringBatteryOptimizations(packageName) },
                 { askBattery() }),
+            if (Build.VERSION.SDK_INT >= 31) Perm("Alarms", "So alarms set from the web ring on time. Recommended.", false,
+                { Alarms.canExact(this) },
+                { startActivity(Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, Uri.parse("package:$packageName"))) }) else null,
             Perm("Flashlight and vibration", "No permission needed.", false, { true }, {}),
         )
     }
@@ -125,26 +125,8 @@ class MainActivity : Activity(), Streamer.Listener {
         btn(R.id.setupDoneBtn).setOnClickListener { Device.setSetupDone(this); showScreen() }
 
         findViewById<EditText>(R.id.serverInput).setText(Device.lastServer(this) ?: BuildConfig.DEFAULT_SERVER)
-        btn(R.id.pairBtn).setOnClickListener { askConsentThenPair() }
+        btn(R.id.pairBtn).setOnClickListener { pairWithCode() }
 
-        btn(R.id.startBtn).setOnClickListener {
-            val s = Vhmon.streamer
-            if (s == null) { VhmonService.start(this); attachSoon() } else s.setCamera(!streaming)
-        }
-        btn(R.id.flipBtn).setOnClickListener { Vhmon.streamer?.flipCamera() }
-        remoteSwitch.setOnCheckedChangeListener { sw, on ->
-            if (settingSwitch) return@setOnCheckedChangeListener // our own update, not the user
-            if (on) {
-                setSwitch(false) // stays off until the user confirms
-                confirmFullControl(yes = { setSwitch(true); Vhmon.streamer?.setFullControl(true) })
-            } else Vhmon.streamer?.setFullControl(false)
-        }
-        btn(R.id.offBtn).setOnClickListener {
-            AlertDialog.Builder(this).setTitle("Turn vhmon off?")
-                .setMessage("Nobody can see or control this phone until you open vhmon and turn it on again.")
-                .setPositiveButton("Turn off") { _, _ -> detach(); VhmonService.stop(this); showOff("vhmon is off. Nobody can see or control this phone.") }
-                .setNegativeButton("Cancel", null).show()
-        }
         btn(R.id.unpairBtn).setOnClickListener {
             AlertDialog.Builder(this).setTitle("Unpair this phone?")
                 .setMessage("It will leave the account. To use it again you need a new code from the web app.")
@@ -237,63 +219,39 @@ class MainActivity : Activity(), Streamer.Listener {
         onState("Off", Streamer.Kind.BAD)
         tv(R.id.coverText).apply { visibility = View.VISIBLE; this.text = text }
         tv(R.id.liveBanner).visibility = View.GONE
-        btn(R.id.startBtn).text = "Turn vhmon on"
-        btn(R.id.flipBtn).isEnabled = false
-        remoteSwitch.isEnabled = false
         tv(R.id.stats).text = ""
     }
 
     private fun render(state: JSONObject) {
         streaming = state.optBoolean("streaming")
-        val full = state.optBoolean("fullControl", device?.fullControl ?: false)
         state.optString("name").takeIf { it.isNotEmpty() }?.let { tv(R.id.camName).text = "${state.optString("personaIcon", "📷")} $it" }
         tv(R.id.liveBanner).visibility = if (streaming) View.VISIBLE else View.GONE
-        btn(R.id.startBtn).text = if (streaming) "Stop camera" else "Start camera"
-        btn(R.id.flipBtn).isEnabled = streaming
-        remoteSwitch.isEnabled = true
-        setSwitch(full)
         tv(R.id.coverText).apply {
             visibility = if (streaming) View.GONE else View.VISIBLE
-            text = if (full) "Standby: camera off.\nYour web account can turn it on, and this phone will chime when it does."
-                   else "Standby: camera off.\nRemote control is off, so only this phone can start the camera."
+            text = "Standby: camera off.\nYour web account can turn it on. This phone will chime and show a notification when it does."
         }
-        tv(R.id.footHint).text = "vhmon keeps running with the screen off. Keep the phone plugged in."
+        tv(R.id.footHint).text = "vhmon is always on and keeps running with the screen off. The camera is started and controlled from the web. Keep the phone plugged in."
         val s = attached
         if (s != null && streaming && !previewOn) { s.addPreview(preview); previewOn = true }
         if (s != null && !streaming && previewOn) { s.removePreview(preview); previewOn = false; preview.clearImage() }
     }
 
-    private fun setSwitch(on: Boolean) {
-        if (remoteSwitch.isChecked == on) return
-        settingSwitch = true; remoteSwitch.isChecked = on; settingSwitch = false
-    }
 
     // ---------------------------------------------------------------- pairing
 
-    private fun confirmFullControl(yes: () -> Unit, no: (() -> Unit)? = null) {
-        AlertDialog.Builder(this)
-            .setTitle("Give full control to this web account?")
-            .setMessage("The account owner will be able to turn this camera on and off from the web, switch the flashlight, " +
-                "ring and vibrate the phone, change the speaker volume and video quality.\n\n" +
-                "This phone always shows a notification and chimes when the camera turns on. You can turn this off here at any time.")
-            .setPositiveButton("Yes, allow") { _, _ -> yes() }
-            .setNegativeButton("No") { _, _ -> no?.invoke() }
-            .setCancelable(false)
-            .show()
-    }
 
-    private fun askConsentThenPair() {
+    private fun pairWithCode() { // full control is always on; the pairing screen says so
         val code = findViewById<EditText>(R.id.codeInput).text.toString().trim()
         if (!Regex("\\d{6}").matches(code)) { tv(R.id.pairError).text = "Enter the 6-digit code from the web app."; return }
-        confirmFullControl({ pair(code, true) }, { pair(code, false) })
+        pair(code)
     }
 
-    private fun pair(code: String, fullControl: Boolean) {
+    private fun pair(code: String) {
         val server = findViewById<EditText>(R.id.serverInput).text.toString().trim()
         val err = tv(R.id.pairError)
         val b = btn(R.id.pairBtn).apply { isEnabled = false; text = "Pairing…" }
         thread {
-            val result = runCatching { Api(server).pair(code, fullControl) }
+            val result = runCatching { Api(server).pair(code) }
             runOnUiThread {
                 b.isEnabled = true; b.text = "Pair"
                 result.onSuccess { d ->

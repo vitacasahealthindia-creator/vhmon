@@ -75,6 +75,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
     private val listeners = CopyOnWriteArraySet<Listener>()
     private val audio = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private val actions = PhoneActions(ctx) { post { sendState() } }
+    private val announcer = Announcer(ctx)
 
     private var factory: PeerConnectionFactory? = null
     private var adm: JavaAudioDeviceModule? = null
@@ -135,6 +136,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
                 .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
                 .createPeerConnectionFactory()
             applySettings(device.settings)
+            Alarms.rescheduleAll(ctx)
             statusTask = exec.scheduleWithFixedDelay({ reportHealth() }, 5, 60, TimeUnit.SECONDS)
             sendState()
             connectWs()
@@ -152,23 +154,15 @@ class Streamer(private val ctx: Context, private var device: Device, private val
         ws?.close(1000, "stopped"); ws = null
         stopMedia()
         actions.release()
+        announcer.release()
         if (torch) setTorchStandby(false)
         factory?.dispose(); factory = null
         adm?.release(); adm = null
         exec.shutdown() // delayed tasks still run, see `stopped` checks; new posts are dropped
     }
 
-    /** Camera on/off from the phone itself (always allowed). */
+    /** Only used by the notification's "Camera off" button; the camera is started from the web. */
     fun setCamera(on: Boolean) = post { if (on) startMedia("phone") else stopMedia() }
-    fun flipCamera() = post { flip() }
-
-    /** The consent switch on the phone. Off = the web can only watch while the phone streams. */
-    fun setFullControl(on: Boolean) = post {
-        device = device.copy(fullControl = on).also { it.save(ctx) }
-        if (!on && streaming && startedBy == "remote") stopMedia() // don't leave a remotely started camera running
-        if (!on) actions.ring(false)
-        sendState()
-    }
 
     fun addPreview(sink: VideoSink) = post { previews.add(sink); videoTrack?.addSink(sink) }
     fun removePreview(sink: VideoSink) = post { previews.remove(sink); videoTrack?.removeSink(sink) }
@@ -304,8 +298,6 @@ class Streamer(private val ctx: Context, private var device: Device, private val
     // ---------------------------------------------------------------- remote commands
 
     private fun onCommand(name: String, value: Any?) {
-        // The server checked consent too; the phone has the final say.
-        if (!device.fullControl) { Log.w(TAG, "ignored command $name: full control is off"); sendState(); return }
         Log.i(TAG, "command $name=$value")
         when (name) {
             "camera" -> if (value == true) startMedia("remote") else stopMedia()
@@ -315,7 +307,21 @@ class Streamer(private val ctx: Context, private var device: Device, private val
             "vibrate" -> actions.vibrate()
             "volume" -> { (value as? Number)?.let { actions.volume = it.toInt() }; sendState() }
             "quality" -> if (value == "480p" || value == "720p") setQuality(value as String)
+            "alarm-add" -> (value as? JSONObject)?.let { Alarms.add(ctx, it.optString("time"), it.optString("label"), it.optBoolean("daily"), it.optString("mode", "speak")); sendState() }
+            "say" -> (value as? JSONObject)?.optString("text")?.trim()?.takeIf { it.isNotEmpty() }?.let {
+                actions.chime(soft = false); announcer.announce(it.take(200), speak = true)
+            }
+            "alarm-remove" -> (value as? String)?.let { Alarms.remove(ctx, it); sendState() }
         }
+    }
+
+    /** An alarm set from the web went off: ring (up to 60 s, the web can stop it) and update the list. */
+    fun alarmFired(id: String) = post {
+        val a = Alarms.fired(ctx, id) ?: return@post
+        Log.i(TAG, "reminder ${a.mode}: ${a.time} ${a.label}")
+        if (a.mode == "ring") actions.ring(true) else actions.chime(soft = false)
+        if (a.label.isNotEmpty() || a.mode == "speak") announcer.announce(a.label.ifEmpty { "Reminder" }, speak = a.mode == "speak")
+        sendState()
     }
 
     private fun stateJson() = JSONObject()
@@ -324,6 +330,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
         .put("facing", if (back) "back" else "front").put("volume", actions.volume)
         .put("quality", quality).put("startedBy", startedBy ?: JSONObject.NULL)
         .put("name", device.name).put("personaIcon", device.personaIcon).put("personaName", device.personaName)
+        .put("alarms", Alarms.toJson(ctx)).put("canAlarm", true).put("tz", java.util.TimeZone.getDefault().id)
 
     private fun sendState() {
         if (stopped) return

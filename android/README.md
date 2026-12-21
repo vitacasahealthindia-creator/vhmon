@@ -1,8 +1,13 @@
 # vhmon: Android camera app (step 5: always-on + remote control)
 
-Turns an old Android phone into a camera for a vhmon web account. It stays connected in the background
-with the camera **off** (standby) and turns the camera on when started on the phone or, if the phone
-allowed it, from the web. Streams video + audio over WebRTC and plays talk-back on the loudspeaker.
+Turns an old Android phone into a camera for a vhmon web account. It is **always on**: it stays connected
+in the background with the camera **off** (standby), and everything is controlled from the web:
+- camera on/off and flip
+- light, ring, vibrate, volume and quality
+- messages and reminders
+
+The phone has no Start/Flip buttons, no off switch and no consent question; the pairing screen says what
+the account can do. Streams video + audio over WebRTC and plays talk-back on the loudspeaker.
 It speaks the protocol in the root README.
 
 | Piece | File |
@@ -12,6 +17,8 @@ It speaks the protocol in the root README.
 | Signaling, camera on/off, viewers, remote commands, state | `Streamer.kt` |
 | Camera2 capture with flashlight, flip, 480p/720p | `TorchCamera.kt` |
 | Ring (even on silent), vibrate, talk-back volume, chime | `PhoneActions.kt` |
+| Reminders scheduled from the web (exact alarms, phone's local time) | `Alarms.kt` |
+| Full-screen big-text reminder over the lock screen + text-to-speech | `Reminder.kt` |
 | Phone status: battery, heat, memory, network, location; `health.csv` | `Health.kt` |
 
 Not yet (step 7): per-OEM battery-saver guide, thermal/battery guards, start after reboot, FCM wake-up.
@@ -45,21 +52,22 @@ Or open the `android/` folder in Android Studio and press Run.
    - location (optional: shows where the phone is on the web)
    - Do Not Disturb access (optional: "Ring" is heard on silent)
    - "always run in background" (recommended)
+   - Alarms on Android 12+ (recommended), so reminders ring on time
 
    Flashlight and vibration need no permission.
-2. **Pair:** on the web, **+ Add camera** → type the code → **Pair**. vhmon asks **"Give full control to this
-   web account?"** Yes lets the web turn the camera on/off, use the flashlight, ring, vibrate, and change
-   volume and quality. No means the web can only watch while the phone streams.
+2. **Pair:** on the web, **+ Add camera**, then type the code here and tap **Pair**. The screen states that the
+   account can watch and control this phone. There is no question; full control is always on.
 3. **Status screen:**
-   - **Start/Stop camera**, **Flip**.
-   - The **Allow full control** switch: turning it off takes effect at once, on the phone and in the account.
-   - **Turn vhmon off**: nobody can see or control the phone.
-   - **Unpair**.
-   - Phone health line.
+   - camera name and connection state
+   - the red **● STREAMING** banner and a preview while the camera is on
+   - the phone health line
+   - **Unpair**
+
+   Everything else is done from the web.
 4. Leave it plugged in. You can lock the screen or switch apps; vhmon keeps running.
 
-Privacy, whoever starts the camera: a "● Streaming" notification plus a red banner, and a chime when video
-starts and when a viewer connects. A camera turned on from the web turns itself off 2 minutes after the
+Privacy: whenever the camera is on, the phone shows a "● Streaming" notification plus a red banner, and
+chimes when video starts and when a viewer connects. The notification has a **Camera off** button. A camera turned on from the web turns itself off 2 minutes after the
 last viewer leaves.
 
 Health is also appended every minute to `Android/data/in.vitacasahealth.vhmon/files/health.csv`:

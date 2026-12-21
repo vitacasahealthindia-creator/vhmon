@@ -63,3 +63,10 @@ button.active { background:var(--accent); color:#06140d; border-color:transparen
 .phone h3 { margin:0; font-size:1rem; }
 .phone dl { display:grid; grid-template-columns:max-content 1fr; gap:.35rem 1rem; margin:.75rem 0 0; font-size:.9rem; }
 .phone dt { color:var(--muted); } .phone dd { margin:0; }
+/* alarms */
+.alarms { margin-top:.75rem; } .alarms h3 { font-size:1rem; margin:.25rem 0; }
+.alarms ul { list-style:none; padding:0; margin:.25rem 0; display:grid; gap:.35rem; }
+.alarms li { display:flex; align-items:center; gap:.5rem; background:var(--card); border-radius:.6rem; padding:.4rem .6rem; }
+.alarms li .grow { flex:1; }
+.alarms input[type=time], .alarms input:not([type]) { width:auto; flex:1 1 30%; margin:0; }
+label.check { flex:0 0 auto; margin:0; } label.check input { width:auto; margin:0; }

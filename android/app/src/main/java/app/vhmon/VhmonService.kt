@@ -36,9 +36,10 @@ class VhmonService : Service(), Streamer.Listener {
         private const val CHANNEL = "vhmon"
         private const val NOTIF_ID = 1
         const val ACTION_CAMERA_OFF = "app.vhmon.CAMERA_OFF"
+        const val ACTION_ALARM = "app.vhmon.ALARM"
 
-        fun start(ctx: Context) {
-            val i = Intent(ctx, VhmonService::class.java)
+        fun start(ctx: Context, action: String? = null, alarmId: String? = null) {
+            val i = Intent(ctx, VhmonService::class.java).setAction(action).putExtra("id", alarmId)
             if (Build.VERSION.SDK_INT >= 26) ctx.startForegroundService(i) else ctx.startService(i)
         }
         fun stop(ctx: Context) { ctx.stopService(Intent(ctx, VhmonService::class.java)) }
@@ -73,6 +74,7 @@ class VhmonService : Service(), Streamer.Listener {
             Vhmon.streamer = Streamer(applicationContext, device, Vhmon.egl).also { it.addListener(this); it.start() }
             Log.i(TAG, "service started")
         }
+        if (intent?.action == ACTION_ALARM) intent.getStringExtra("id")?.let { Vhmon.streamer?.alarmFired(it) }
         return START_STICKY
     }
 

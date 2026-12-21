@@ -4,6 +4,8 @@ _The Android camera app is called **vhmon**._
 _Replaces the earlier "FamilyMesh AI" brief. Decided with Pankaj on 2026-12-20._
 _Updated 2026-12-20: accounts, a URL per camera, personas and full remote control come before the
 overnight test (§2, §3, §6)._
+_Updated 2026-12-21: vhmon is always on and fully controlled from the web (no consent question, no off
+switch, no Start/Flip on the phone); reminders and messages to the phone (§2)._
 
 ## 1. Problem
 
@@ -15,8 +17,8 @@ v1 turns that phone into a camera that the caregiver can watch live, from anywhe
 
 | Part | Does | Does not |
 |---|---|---|
-| **vhmon** (Android camera app, on the old phone) | First-run setup asks for **all permissions up front** (camera, mic, notifications, Do Not Disturb access for ringing, battery-optimisation exemption; flashlight and vibrate need no prompt). Pairs to a camera in the user's account with a 6-digit code or QR and asks: **"Give full control to this web account?"** Stays connected in a foreground service with the camera off until needed. Streams live video + audio, plays talk-back. With full control, obeys the web app's commands. Survives screen-off and OEM battery savers. Guards heat and battery health. | Has no viewing UI. Stores no video. Records nothing. |
-| **Web app** (mobile-friendly, installable PWA) | **Every user registers first** (email + password or Google). An account holds **many cameras**, each with **its own URL** `/<handle>/<camera-slug>` and a **persona** (who is watched). Live view anytime from anywhere, push-to-talk, **record from the viewer's side**. With full control: **turn the camera on/off remotely**, flip, flashlight, ring, vibrate, speaker volume, video quality. | Is the only place to watch. |
+| **vhmon** (Android camera app, on the old phone) | First-run setup asks for **all permissions up front** (camera, mic, notifications, Do Not Disturb access for ringing, battery-optimisation exemption; flashlight and vibrate need no prompt). Pairs to a camera in the user's account with a 6-digit code or QR; the pairing screen states that the account gets full remote control. **Always on**: stays connected in a foreground service with the camera off until the web turns it on (there is no off switch, Start or Flip on the phone). Streams live video + audio, plays talk-back, obeys the web app's commands, shows and reads out reminders. Survives screen-off and OEM battery savers. Guards heat and battery health. | Has no viewing UI. Stores no video. Records nothing. |
+| **Web app** (mobile-friendly, installable PWA) | **Every user registers first** (email + password or Google). An account holds **many cameras**, each with **its own URL** `/<handle>/<camera-slug>` and a **persona** (who is watched). Live view anytime from anywhere, push-to-talk, **record from the viewer's side**. **Turn the camera on/off remotely** (only from here), flip, flashlight (also as a night light with the camera off), ring, vibrate, speaker volume, video quality; **messages and reminders** to the phone. | Is the only place to watch. |
 | **Server** (Render, any region) | Signaling (WebSocket), pairing codes, TURN relay for phones behind mobile/CGNAT networks. | Stores no video or audio. Media never touches our disk. |
 
 ### Recording
@@ -34,10 +36,14 @@ v1 turns that phone into a camera that the caregiver can watch live, from anywhe
   No photo, because we store no images.
 
 ### Full remote control
-- Asked once on the phone during setup ("Give full control to this web account?"). It can be turned
-  off on the phone at any time. The server and the phone **both** check it before obeying a command.
+- **Always on for every vhmon camera** (decided 2026-12-21): no consent question and no switch on the
+  phone. The pairing screen tells whoever pairs the phone what the account can do. The camera can only be
+  started from the web; the phone can still stop it from its notification.
 - Commands: camera on/off, flip, flashlight (night light), ring (loud, even on silent/DND), vibrate,
   speaker volume, video quality.
+- **Messages and reminders:** type a message and send it now, or schedule it (e.g. 08:00 "Time to wake up",
+  09:00 "Take vitamin D", 10:00 "Drink water"; once or every day). At that time the phone shows it full screen
+  in big text, even when locked, and reads it aloud (or rings like an alarm). Times are the phone's local time.
 - A camera turned on from the web turns itself off 2 minutes after the last viewer leaves.
 - **Phone status for the owner:** battery, charging, temperature, network (Wi-Fi/mobile), uptime, and the
   phone's location (only if allowed during setup) with a Google Maps link. Passed through live to the
@@ -72,8 +78,8 @@ WhatsApp, server-side recording, iOS camera app.
 - **Privacy (DPDP Act 2023):** we store account + camera metadata (name, slug, persona) only. Phone status
   and location are relayed live to the owner, never stored. The camera
   phone shows a visible "streaming" indicator and plays a chime when someone connects or the camera is
-  switched on remotely, so people in the room know. Remote control needs consent on the phone and can be
-  revoked there. Each camera has a "pause camera" switch.
+  switched on remotely, so people in the room know. A remotely started camera can be
+  stopped there from the notification.
 
 ## 4. Open risks to test early
 1. Old phones (Android 8–10, 2–3 GB RAM) running libwebrtc for hours: heat and memory.

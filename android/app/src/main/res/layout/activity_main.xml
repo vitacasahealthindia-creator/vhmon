@@ -40,6 +40,8 @@
         <TextView style="@style/Title" android:text="Pair with your account" />
         <TextView style="@style/Muted"
             android:text="On the web app, tap + Add camera, then type the 6-digit code here." />
+        <TextView style="@style/Muted" android:textSize="13sp"
+            android:text="After pairing, the account owner can watch this camera and control this phone from the web: turn the camera on and off, flashlight, ring, vibrate, volume and quality. This phone always shows a notification and chimes when the camera turns on." />
 
         <TextView style="@style/Label" android:text="Pairing code" />
         <EditText android:id="@+id/codeInput" style="@style/Input"
@@ -86,27 +88,7 @@
         <TextView android:id="@+id/stats" style="@style/Muted"
             android:fontFamily="monospace" android:textSize="12sp" />
 
-        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:orientation="horizontal">
-            <Button android:id="@+id/startBtn" style="@style/Btn"
-                android:layout_width="0dp" android:layout_weight="2" android:text="Start camera" />
-            <Button android:id="@+id/flipBtn" style="@style/BtnGhost"
-                android:layout_width="0dp" android:layout_weight="1" android:text="Flip" />
-        </LinearLayout>
-
-        <Switch android:id="@+id/remoteSwitch"
-            android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:layout_marginTop="12dp" android:minHeight="48dp"
-            android:textColor="@color/fg"
-            android:text="Allow full control from the web account" />
-
-        <LinearLayout android:layout_width="match_parent" android:layout_height="wrap_content"
-            android:orientation="horizontal">
-            <Button android:id="@+id/offBtn" style="@style/BtnGhost"
-                android:layout_width="0dp" android:layout_weight="1" android:text="Turn vhmon off" />
-            <Button android:id="@+id/unpairBtn" style="@style/BtnGhost"
-                android:layout_width="0dp" android:layout_weight="1" android:text="Unpair" />
-        </LinearLayout>
+        <Button android:id="@+id/unpairBtn" style="@style/BtnGhost" android:text="Unpair" />
         <TextView android:id="@+id/footHint" style="@style/Muted" android:textSize="12sp" />
     </LinearLayout>
 </FrameLayout>

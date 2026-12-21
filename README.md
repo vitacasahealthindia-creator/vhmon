@@ -85,7 +85,9 @@ closed with 4401).
   `camera-status` carry the last one (`null` = an older phone: treat online as streaming). The phone's
   `fullControl` is written to the account.
 - viewer → server: `{type:'command', name, value}` with `camera` true/false, `flip`, `torch` true/false, `ring`
-  true/false, `vibrate`, `volume` 0–100, `quality` '480p'/'720p'. Forwarded to the phone as
+  true/false, `vibrate`, `volume` 0–100, `quality` '480p'/'720p', `say` {text}, `alarm-add`
+  {time:'HH:MM' (phone's local time), label: message ≤200, daily, mode:'speak'|'ring'}, `alarm-remove` id.
+  `state` includes `alarms:[{id, time, label, daily, mode, next}]` and `tz` (the phone's time zone). Forwarded to the phone as
   `{type:'command', name, value, from}` only if the account and the phone both allow full control; otherwise
   the viewer gets `{type:'command-error', name, error}`.
 - server → camera: `{type:'config', name, persona, settings, fullControl}` on connect and after the owner edits the camera.

@@ -113,6 +113,23 @@
         <label class="inline">🔊 Phone speaker <input id="volume" type="range" min="0" max="100" step="10"></label>
         <label class="inline">Quality <select id="quality"><option value="480p">480p (less data)</option><option value="720p">720p</option></select></label>
       </div>
+      <div class="alarms">
+        <h3>💬 Message the phone now</h3>
+        <form id="sayForm" class="controls wrap">
+          <input id="sayText" maxlength="200" required placeholder="e.g. Dinner is ready, coming in 5 minutes">
+          <button>Send</button>
+        </form>
+        <h3>⏰ Reminders <span class="muted small-inline" id="phoneTz">(phone's local time)</span></h3>
+        <ul id="alarmList"></ul>
+        <form id="alarmForm" class="controls wrap">
+          <input id="alarmLabel" maxlength="200" required placeholder="Message, e.g. Take vitamin D">
+          <input id="alarmTime" type="time" required>
+          <select id="alarmMode"><option value="speak">🗣 Show + read aloud</option><option value="ring">🔔 Ring like an alarm</option></select>
+          <label class="inline check"><input id="alarmDaily" type="checkbox" checked> Every day</label>
+          <button>Add reminder</button>
+        </form>
+        <p id="alarmHint" class="muted small"></p>
+      </div>
       <p id="remoteMsg" class="muted small"></p>
     </div>
     <p id="noRemote" class="muted small" hidden>Remote control is off on the camera phone. Turn it on in vhmon to control the camera from here.</p>

@@ -21,7 +21,7 @@ import java.util.concurrent.TimeUnit
  */
 data class Device(
     val server: String, val cameraId: String, val name: String, val deviceToken: String,
-    val fullControl: Boolean = false, val personaIcon: String = "📷", val personaName: String = "",
+    val fullControl: Boolean = true, val personaIcon: String = "📷", val personaName: String = "",
     val settings: String = "{}", // JSON from the account (talkVolume, chime, nightLight)
 ) {
     fun save(ctx: Context) = prefs(ctx).edit()
@@ -39,7 +39,7 @@ data class Device(
                 p.getString("cameraId", null) ?: return null,
                 p.getString("name", null) ?: "Camera",
                 p.getString("deviceToken", null) ?: return null,
-                p.getBoolean("fullControl", false),
+                true, // always on; older installs that stored false are upgraded
                 p.getString("personaIcon", null) ?: "📷",
                 p.getString("personaName", null) ?: "",
                 p.getString("settings", null) ?: "{}",
@@ -72,16 +72,17 @@ class Api(server: String) {
     }
 
     /** Blocking: call off the main thread. Throws IOException with a message fit for the user. */
-    fun pair(code: String, fullControl: Boolean): Device {
+    fun pair(code: String): Device {
+        // Full control is always on for vhmon cameras (decided 2026-12-21); the phone always shows when it streams.
         val req = Request.Builder().url("$base/api/pair")
-            .post(JSONObject().put("code", code).put("fullControl", fullControl).toString().toRequestBody(JSON)).build()
+            .post(JSONObject().put("code", code).put("fullControl", true).toString().toRequestBody(JSON)).build()
         http.newCall(req).execute().use { r ->
             val body = JSONObject(r.body?.string().orEmpty().ifEmpty { "{}" })
             if (!r.isSuccessful) throw IOException(body.optString("error", "Pairing failed (${r.code})"))
             val persona = body.optJSONObject("persona") ?: JSONObject()
             return Device(
                 base, body.getString("cameraId"), body.optString("name", "Camera"), body.getString("deviceToken"),
-                body.optBoolean("fullControl", fullControl), persona.optString("icon", "📷"), persona.optString("name", ""),
+                true, persona.optString("icon", "📷"), persona.optString("name", ""),
                 (body.optJSONObject("settings") ?: JSONObject()).toString(),
             )
         }
