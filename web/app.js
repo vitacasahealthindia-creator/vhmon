@@ -607,6 +607,9 @@ $('alarmForm').onsubmit = (e) => {
 
 // The phone reports what its open camera really did with the flash, and any light error.
 function lightProblem(s) {
+  // Many phones (e.g. Galaxy S9+) can't light the back LED while the front camera is in use.
+  if (s.torch && s.openSide === 'front' && s.lightError)
+    return '⚠ This phone can\'t use the back light while the front camera is on. Flip to the back camera (🔄), or use 💡 Front light, which uses the screen.';
   const asked = s.openSide === 'back' ? s.torch : s.openSide === 'front' && s.frontLed ? s.frontLight : null;
   if (asked && s.lightActual === false) return `⚠ The phone didn't turn on the ${s.openSide} light while its camera is on.`;
   if (s.lightError && (s.torch || s.frontLight)) return `⚠ Light problem on the phone: ${s.lightError}`;

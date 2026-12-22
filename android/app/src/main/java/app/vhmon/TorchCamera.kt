@@ -120,7 +120,7 @@ class TorchCamera(
                             session = cs
                             repeat(fpsRange)
                             helper.startListening(::onFrame)
-                            Log.i(TAG, "camera $id ${if (back) "back" else "front"} ${w}x$h @${fpsRange} torch=$hasTorch")
+                            Log.i(TAG, "camera $id ${if (back) "back" else "front"} ${w}x$h @${fpsRange} hasFlash=$hasTorch")
                         }
                         override fun onConfigureFailed(cs: CameraCaptureSession) { fail("Camera session failed") }
                     }, handler)
