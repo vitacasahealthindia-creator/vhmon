@@ -472,10 +472,34 @@ async function renderAccount() {
   const pic = md.avatar_url || md.picture;
   Object.assign($('acAvatar'), { hidden: !pic, src: pic || '' });
   $('acEmail').textContent = me.email; $('acHandle').textContent = `@${me.handle}`;
+  // Password: Google users can add one (then email + password works too); everyone can change theirs.
+  const viaGoogle = (u.identities || []).some((i) => i.provider === 'google') || (u.app_metadata?.providers || [provider]).includes('google');
+  $('pwHint').textContent = viaGoogle
+    ? `You sign in with Google. If you like, set a password too — then you can also sign in with ${me.email} and that password.`
+    : 'Change the password you use to sign in.';
+  $('pwBtn').textContent = viaGoogle ? 'Set password' : 'Change password';
+  $('pwUser').value = me.email; $('pwNew').value = ''; $('pwAgain').value = ''; $('pwMsg').textContent = '';
   Object.assign($('acHome'), { href: home, textContent: location.host + home }); $('acHome2').href = home;
   $('acConfirm').value = ''; $('acDelete').disabled = true; $('acMsg').textContent = '';
   try { const list = await api('/api/cameras'); $('acDevices').textContent = `${list.length} device${list.length === 1 ? '' : 's'}`; } catch {}
 }
+$('pwForm').onsubmit = async (e) => {
+  e.preventDefault();
+  const pw = $('pwNew').value;
+  if (pw !== $('pwAgain').value) { $('pwMsg').textContent = "The two passwords don't match."; return; }
+  if (pw.length < 8) { $('pwMsg').textContent = 'Use at least 8 characters.'; return; }
+  $('pwBtn').disabled = true; $('pwMsg').textContent = 'Saving…';
+  const { error } = await sb.auth.updateUser({ password: pw });
+  $('pwBtn').disabled = false;
+  if (error) {
+    $('pwMsg').textContent = /reauth|recent/i.test(error.message)
+      ? 'For safety, sign out and sign in again, then set the password within a few minutes.'
+      : error.message;
+    return;
+  }
+  $('pwNew').value = ''; $('pwAgain').value = '';
+  $('pwMsg').textContent = `Password saved. You can now sign in with ${me.email} and this password${(me.user?.identities || []).some((i) => i.provider === 'google') || (me.user?.app_metadata?.providers || []).includes('google') ? ', or with Google as before' : ''}.`;
+};
 $('acCopy').onclick = () => navigator.clipboard?.writeText(location.origin + '/' + me.handle).then(() => { $('acCopy').textContent = 'Copied'; });
 $('acConfirm').oninput = () => { $('acDelete').disabled = $('acConfirm').value.trim().toLowerCase() !== me?.handle; };
 $('acDelete').onclick = async () => {

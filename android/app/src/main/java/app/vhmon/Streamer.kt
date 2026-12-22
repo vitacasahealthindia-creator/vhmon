@@ -271,7 +271,8 @@ class Streamer(private val ctx: Context, private var device: Device, private val
             audioSource = f.createAudioSource(ac)
             audioTrack = f.createAudioTrack("audio", audioSource)
             streaming = true; startedBy = by
-            actions.chime(soft = settingsSoftChime()) // privacy: the room hears that video started
+            // Silent on purpose: no beep when the camera starts or a viewer joins (it would wake a sleeping baby,
+            // patient or pet). The phone's notification shows "● Streaming" while anyone can see.
             Log.i(TAG, "camera on (by $by)")
             if (by == "remote") scheduleAutoOff()
             sendState(); reportHealth()
@@ -444,7 +445,6 @@ class Streamer(private val ctx: Context, private var device: Device, private val
         if (s.has("talkVolume")) actions.volume = s.optInt("talkVolume", 80)
         Device.setAppliedSettings(ctx, json)
     }
-    private fun settingsSoftChime() = runCatching { JSONObject(device.settings).optString("chime") == "soft" }.getOrDefault(false)
 
     // ---------------------------------------------------------------- remote commands
 
@@ -623,7 +623,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
                 if (peers[viewerId] !== peer) return@post
                 Log.i(TAG, "viewer ${viewerId.take(8)}: $s")
                 when (s) {
-                    PeerConnection.PeerConnectionState.CONNECTED -> if (!peer.connected) { peer.connected = true; actions.chime(settingsSoftChime()) }
+                    PeerConnection.PeerConnectionState.CONNECTED -> if (!peer.connected) { peer.connected = true } // silent (see startMedia)
                     PeerConnection.PeerConnectionState.FAILED -> { health.peerFails++; dropPeer(viewerId) }
                     PeerConnection.PeerConnectionState.CLOSED -> dropPeer(viewerId)
                     else -> {}

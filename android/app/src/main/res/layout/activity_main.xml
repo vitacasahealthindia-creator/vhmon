@@ -41,7 +41,7 @@
         <TextView style="@style/Muted"
             android:text="On the web app, tap + Add camera, then type the 6-digit code here." />
         <TextView style="@style/Muted" android:textSize="13sp"
-            android:text="After pairing, the account owner can watch this camera and control this phone from the web: turn the camera on and off, flashlight, ring, vibrate, volume and quality. This phone always shows a notification and chimes when the camera turns on." />
+            android:text="After pairing, the account owner can watch this camera and control this phone from the web: turn the camera on and off, flashlight, ring, vibrate, volume and quality. This phone always shows a notification while the camera is on; it stays silent so it won't wake anyone." />
 
         <TextView style="@style/Label" android:text="Pairing code" />
         <EditText android:id="@+id/codeInput" style="@style/Input"

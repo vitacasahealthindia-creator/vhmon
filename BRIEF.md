@@ -30,7 +30,7 @@ v1 turns that phone into a camera that the caregiver can watch live, from anywhe
 - `/` public home page (what vhmon does, use cases, how it works, privacy) with Sign in / Create account — also when
   signed in (then the header shows **Console** · 👤 Profile · Sign out). The **console** is `/<handle>` (the devices grid);
   `/account` is the **Profile** (name, email, sign-in method, member since; Google name/photo come from the sign-in, nothing
-  extra is stored). Every page has a support footer: WhatsApp +91 72592 55869 and vitacasahealthindia@gmail.com.
+  extra is stored). Anyone can set or change a password there — Google users too, then email + password also works. Every page has a support footer: WhatsApp +91 72592 55869 and vitacasahealthindia@gmail.com.
 - `/s/<link>`: a **share link** for one device, made from ⚙ or ⋮ (1 h … 30 days, optional label, revocable). No account
   needed: watch, listen, two-way talk, turn the camera on — nothing else (no stop, settings, alerts, battery, location,
   reminders). Only a hash is stored; guests are cut off at expiry or revoke.
@@ -76,7 +76,9 @@ v1 turns that phone into a camera that the caregiver can watch live, from anywhe
   phone's location (only if allowed during setup) with a Google Maps link. Passed through live to the
   signed-in owner; the server keeps only the latest reading in memory and never stores it.
 - **Not optional, whoever starts the camera:** the phone shows its "streaming" notification and banner
-  and plays the chime whenever video starts, so people in the room always know.
+  whenever video is on, so people in the room can always see it. **No sound** when the camera starts or someone
+  connects/reconnects (decided 2026-12-22: a beep wakes a sleeping baby, patient or pet). Only messages and
+  reminders you send chime before they're read aloud.
 
 ### Watch policy and alerts (decided 2026-12-21)
 - Per camera, from the web: **On demand** (default: camera off until switched on) or **Watch the patient**
@@ -124,8 +126,8 @@ WhatsApp, server-side recording, iOS camera app.
   app cannot power the phone off. ⏹/▶ on the web stop and start the camera at any time to save battery and heat.
 - **Privacy (DPDP Act 2023):** we store account + camera metadata (name, slug, persona) only. Phone status
   and location are relayed live to the owner, never stored. The camera
-  phone shows a visible "streaming" indicator and plays a chime when someone connects or the camera is
-  switched on remotely, so people in the room know. A remotely started camera can be
+  phone shows a visible "streaming" indicator whenever someone is watching or the camera is
+  switched on remotely (silently — no chime), so people in the room can see it. A remotely started camera can be
   stopped there from the notification.
 
 ## 4. Open risks to test early

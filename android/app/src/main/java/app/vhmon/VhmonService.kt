@@ -68,7 +68,8 @@ class VhmonService : Service(), Streamer.Listener {
         if (intent?.action == ACTION_CAMERA_OFF) { Vhmon.streamer?.setCamera(false); return START_STICKY }
         if (intent?.action == ACTION_HELP) { Vhmon.streamer?.helpPressed(); return START_STICKY }
         val device = Device.load(this) ?: run { stopSelf(); return START_NOT_STICKY }
-        if (!goForeground()) { stopSelf(); return START_NOT_STICKY }
+        if (!goForeground()) { StartReceiver.askToStart(this); stopSelf(); return START_NOT_STICKY }
+        StartReceiver.clearAsk(this)
         if (Vhmon.streamer == null) {
             // Phones are plugged in; a partial wake lock keeps the socket alive with the screen off.
             // No timeout on purpose: a plugged-in 24x7 monitor must keep its socket alive; released in onDestroy.

@@ -73,8 +73,8 @@
     <section class="card privacy">
       <h3>🔒 Privacy first</h3>
       <p class="muted">Video goes straight from the phone to you; we never store video, audio or pictures. Watching for
-        noise and movement happens on the phone itself. The phone always shows when its camera is on and chimes when
-        someone starts watching. vhmon is an assistive tool, not a medical device: it can miss events and is not a
+        noise and movement happens on the phone itself. The phone always shows when its camera is on — silently, so it
+        never wakes anyone. vhmon is an assistive tool, not a medical device: it can miss events and is not a
         substitute for care.</p>
     </section>
 
@@ -201,6 +201,17 @@
       </dl>
       <p class="muted small-inline">Alerts on this phone or browser: turn them on from <a id="acHome2">your console</a>.</p>
       <div class="row"><button id="signOutBtn" class="ghost">Sign out</button></div>
+    </div>
+    <div class="card narrow">
+      <h3>Password</h3>
+      <p id="pwHint" class="muted small"></p>
+      <form id="pwForm" class="controls wrap" autocomplete="on">
+        <input type="email" id="pwUser" autocomplete="username" hidden>
+        <input id="pwNew" type="password" minlength="8" maxlength="72" required autocomplete="new-password" placeholder="New password (8+ characters)">
+        <input id="pwAgain" type="password" minlength="8" maxlength="72" required autocomplete="new-password" placeholder="Type it again">
+        <button id="pwBtn">Set password</button>
+      </form>
+      <p id="pwMsg" class="muted small" aria-live="polite"></p>
     </div>
     <div class="card narrow">
       <h3>Need help?</h3>

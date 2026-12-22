@@ -238,7 +238,7 @@ class MainActivity : Activity(), Streamer.Listener {
         if (state.optBoolean("watching")) tv(R.id.liveBanner).text = "👁 WATCHING · analysed on this phone"
         tv(R.id.coverText).apply {
             visibility = if (streaming) View.GONE else View.VISIBLE
-            text = "Standby: camera off.\nYour web account can turn it on. This phone will chime and show a notification when it does."
+            text = "Standby: camera off.\nYour web account can turn it on. This phone shows a notification while the camera is on (no sound)."
         }
         tv(R.id.footHint).text = "vhmon is always on and keeps running with the screen off. The camera is started and controlled from the web. Keep the phone plugged in."
         val s = attached
