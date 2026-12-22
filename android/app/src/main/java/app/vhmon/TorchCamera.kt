@@ -35,6 +35,8 @@ class TorchCamera(
     private val onError: (String) -> Unit,
     /** What the camera actually did with its flash (from capture results): true = lit. Null = it doesn't say. */
     private val onTorchActual: (Boolean?) -> Unit = {},
+    /** The camera opened (zoom range known). */
+    private val onOpened: () -> Unit = {},
 ) : VideoCapturer {
     private companion object { const val TAG = "vhmon-cam" }
 
@@ -46,6 +48,10 @@ class TorchCamera(
     @Volatile var back = back; private set
     @Volatile var torch = torch; private set
     @Volatile var hasTorch = false; private set
+    /** Digital zoom (crop of the sensor): 1 = full view, up to [maxZoom]. */
+    @Volatile var zoom = 1f; private set
+    @Volatile var maxZoom = 1f; private set
+    private var activeArray: android.graphics.Rect? = null
     private var width = 640; private var height = 480; private var fps = 15
     private var device: CameraDevice? = null
     private var session: CameraCaptureSession? = null
@@ -80,7 +86,10 @@ class TorchCamera(
     override fun dispose() { /* nothing beyond stopCapture */ }
 
     /** Switch to the other camera; [torchOnNewSide] = whether that camera's LED should be on. */
-    fun flip(torchOnNewSide: Boolean) = post { back = !back; torch = torchOnNewSide; if (running) { close(); open() } }
+    fun flip(torchOnNewSide: Boolean) = post { back = !back; torch = torchOnNewSide; zoom = 1f; if (running) { close(); open() } }
+
+    /** Zoom in/out remotely; [done] runs once the camera uses it. */
+    fun setZoom(z: Float, done: () -> Unit = {}) = post { zoom = z.coerceIn(1f, maxZoom); if (running) repeat(); done() }
 
     fun setTorch(on: Boolean) = post { torch = on; if (running) repeat() }
 
@@ -102,6 +111,9 @@ class TorchCamera(
         back = ch.get(CameraCharacteristics.LENS_FACING) != CameraMetadata.LENS_FACING_FRONT
         sensorOrientation = ch.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 0
         hasTorch = ch.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+        activeArray = ch.get(CameraCharacteristics.SENSOR_INFO_ACTIVE_ARRAY_SIZE)
+        maxZoom = minOf(8f, ch.get(CameraCharacteristics.SCALER_AVAILABLE_MAX_DIGITAL_ZOOM) ?: 1f).coerceAtLeast(1f)
+        zoom = zoom.coerceIn(1f, maxZoom)
         val sizes = ch.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)?.getOutputSizes(SurfaceTexture::class.java).orEmpty()
         val size = sizes.minByOrNull { abs(it.width - width) + abs(it.height - height) }
         val w = size?.width ?: width; val h = size?.height ?: height
@@ -120,7 +132,8 @@ class TorchCamera(
                             session = cs
                             repeat(fpsRange)
                             helper.startListening(::onFrame)
-                            Log.i(TAG, "camera $id ${if (back) "back" else "front"} ${w}x$h @${fpsRange} hasFlash=$hasTorch")
+                            Log.i(TAG, "camera $id ${if (back) "back" else "front"} ${w}x$h @${fpsRange} hasFlash=$hasTorch maxZoom=$maxZoom")
+                            onOpened()
                         }
                         override fun onConfigureFailed(cs: CameraCaptureSession) { fail("Camera session failed") }
                     }, handler)
@@ -144,8 +157,14 @@ class TorchCamera(
                 set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
                 set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
                 set(CaptureRequest.FLASH_MODE, if (torch && hasTorch) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF)
+                // Zoom = a centred crop of the sensor (works on Android 8+; newer phones may use optical lenses for it).
+                activeArray?.let { a ->
+                    val cw = (a.width() / zoom).toInt(); val chh = (a.height() / zoom).toInt()
+                    val l = a.left + (a.width() - cw) / 2; val t = a.top + (a.height() - chh) / 2
+                    set(CaptureRequest.SCALER_CROP_REGION, android.graphics.Rect(l, t, l + cw, t + chh))
+                }
             }.build()
-            Log.i(TAG, "request: camera ${cameraId} ${if (back) "back" else "front"} flash=${if (torch && hasTorch) "TORCH" else "OFF"} (asked=$torch, hasFlash=$hasTorch)")
+            Log.i(TAG, "request: camera ${cameraId} ${if (back) "back" else "front"} flash=${if (torch && hasTorch) "TORCH" else "OFF"} (asked=$torch, hasFlash=$hasTorch) zoom=$zoom")
             cs.setRepeatingRequest(req, results, handler)
         } catch (e: Exception) {
             fail("Camera request failed: ${e.message}")

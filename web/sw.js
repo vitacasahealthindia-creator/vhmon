@@ -1,6 +1,6 @@
 // Minimal service worker: makes the app installable and caches the shell.
 // Live video, signaling and API calls always go to the network.
-const CACHE = 'vhmon-v15';
+const CACHE = 'vhmon-v18';
 const SHELL = ['/', '/index.html', '/app.js', '/style.css', '/icon.svg', '/manifest.webmanifest', '/vendor/supabase.js'];
 self.addEventListener('install', (e) => { e.waitUntil(caches.open(CACHE).then((c) => c.addAll(SHELL))); self.skipWaiting(); });
 self.addEventListener('activate', (e) => {

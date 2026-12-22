@@ -344,6 +344,7 @@ const COMMANDS = {
   vibrate: (v) => v === undefined || v === null,
   volume:  (v) => Number.isInteger(v) && v >= 0 && v <= 100, // talk-back loudness, %
   quality: (v) => v === '480p' || v === '720p',
+  zoom:    (v) => typeof v === 'number' && Number.isFinite(v) && v >= 1 && v <= 20, // camera zoom, 1 = full view
   // Reminder on the phone at its local time: {time:'HH:MM', label?: text, daily?, mode?: 'speak'|'ring'}; remove by id.
   'alarm-add': (v) => !!v && typeof v === 'object' && /^([01]\d|2[0-3]):[0-5]\d$/.test(v.time)
     && (v.label === undefined || (typeof v.label === 'string' && v.label.length <= 200))
@@ -457,6 +458,8 @@ function pickState(s) {
     hasTorch: b(s.hasTorch), facing: s.facing === 'front' ? 'front' : 'back',
     volume: Number.isInteger(s.volume) ? Math.max(0, Math.min(100, s.volume)) : null,
     quality: s.quality === '720p' ? '720p' : '480p',
+    zoom: Number.isFinite(s.zoom) ? Math.max(1, Math.min(20, s.zoom)) : 1,
+    maxZoom: Number.isFinite(s.maxZoom) ? Math.max(1, Math.min(20, s.maxZoom)) : 1,
     startedBy: s.startedBy === 'remote' ? 'remote' : s.startedBy === 'phone' ? 'phone' : null,
     alarms: Array.isArray(s.alarms) ? s.alarms.slice(0, 20).filter((a) => a && typeof a.id === 'string').map((a) => ({
       id: String(a.id).slice(0, 40), time: /^\d{2}:\d{2}$/.test(a.time) ? a.time : '??:??',

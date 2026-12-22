@@ -100,12 +100,12 @@ closed with 4401).
   `tempC, maxTempC, battery, charging, pssMb, maxPssMb, availMb, thermal, uptimeMin, wsDrops, peerFails, device`)
 - server → viewer: `{type:'camera-info', info, at}` (the camera's latest `status`; also sent on join). `info` may
   include `network` and `location {lat, lng, accuracyM, ageMin}`. Kept in server memory only, never stored.
-- camera → server: `{type:'state', state:{streaming, fullControl, torch, hasTorch, ringing, facing, volume, quality,
+- camera → server: `{type:'state', state:{streaming, fullControl, torch, hasTorch, backLit, frontLit, ringing, facing, volume, quality, zoom, maxZoom, hotStop,
   startedBy}}` whenever it changes. The server relays it as `{type:'camera-state', state}`; `hello` and
   `camera-status` carry the last one (`null` = an older phone: treat online as streaming). The phone's
   `fullControl` is written to the account.
 - viewer → server: `{type:'command', name, value}` with `camera` true/false, `flip`, `torch` true/false, `ring`
-  true/false, `vibrate`, `volume` 0–100, `quality` '480p'/'720p', `say` {text}, `alarm-add`
+  true/false, `vibrate`, `volume` 0–100, `quality` '480p'/'720p', `zoom` 1–20 (the phone caps it to its camera, max 8×), `say` {text}, `alarm-add`
   {time:'HH:MM' (phone's local time), label: message ≤200, daily, mode:'speak'|'ring', lang}, `alarm-remove` id.
   `say` and `alarm-add` take `lang` (e.g. 'hi'): the voice the phone speaks in.
   `state` includes `alarms:[{id, time, label, daily, mode, lang, next}]`, `tz` (the phone's time zone) and

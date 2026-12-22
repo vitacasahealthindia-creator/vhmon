@@ -193,14 +193,18 @@ function makeTile(c) {
   li.innerHTML = `<div class="thumb" role="link" tabindex="0">
       <video muted playsinline autoplay></video><span class="big"></span>
       <button class="play" title="Turn the camera on here">▶</button>
-      <span class="chip tl"></span><span class="chip tr" hidden></span><span class="chip br" hidden></span>
+      <span class="chip tl"></span><span class="chip side" hidden></span><span class="chip tr" hidden></span><span class="chip br" hidden></span>
       <div class="tile-ctl" hidden>
-        <button data-c="flip" class="pill-btn" title="Switch to the front camera">Front</button>
-        <button data-c="back" title="Back light">🔦</button>
-        <button data-c="front" title="Front light">💡</button>
+        <button data-c="gear" title="Camera settings" aria-haspopup="menu">⚙</button>
+      </div>
+      <div class="tile-ctl gear-pop" role="menu" hidden>
+        <button data-c="flip" role="menuitem">🔄 Switch to front camera</button>
+        <div class="gear-row">🔍 Zoom <span class="zoom-ctl"><button data-c="zoom-out" title="Zoom out">−</button><span class="zoom-val">1×</span><button data-c="zoom-in" title="Zoom in">+</button></span></div>
+        <button data-c="back" role="menuitem">🔦 Back light</button>
+        <button data-c="front" role="menuitem">💡 Front light</button>
+        <button data-c="stop" role="menuitem">⏹ Stop camera</button>
       </div>
       <div class="tile-ctl right" hidden>
-        <button data-c="stop" title="Stop the camera">⏹</button>
         <button data-c="rotate" title="Turn the picture 90°">⟳</button>
         <button data-c="sound" title="Sound">🔇</button>
         <button data-c="full" title="Full screen">⛶</button>
@@ -213,6 +217,8 @@ function makeTile(c) {
   const thumb = li.querySelector('.thumb');
   // Live: open the device page. Not live: ▶ turns the camera on right here.
   thumb.onclick = (e) => {
+    const pop = li.querySelector('.gear-pop');
+    if (!pop.hidden && !e.target.closest('.tile-ctl')) { pop.hidden = true; return; } // click outside the ⚙ menu closes it
     if (e.target.closest('.tile-ctl') || e.target.closest('.play')) return;
     if (e.target.closest('.chip.tr')) return go(`${t.cam.url}/alerts`); // 🚨 N → that device's alerts
     if (t.live.isLive()) go(t.cam.url); else if (!t.live.online) go(t.cam.url);
@@ -221,10 +227,17 @@ function makeTile(c) {
   li.querySelectorAll('.tile-ctl').forEach((bar) => { bar.onclick = (e) => {
     e.stopPropagation();
     const c2 = e.target.closest('[data-c]')?.dataset.c; const st = t.live.state || {};
+    const pop = li.querySelector('.gear-pop');
+    if (c2 === 'gear') { pop.hidden = !pop.hidden; return; }
+    if (['flip', 'stop'].includes(c2)) pop.hidden = true; // lights stay open so you see them come on
     if (c2 === 'flip') t.live.command('flip');
     if (c2 === 'back') toggleLight((n, v) => t.live.command(n, v), st, 'back', t.cam.cameraId);
     if (c2 === 'front') toggleLight((n, v) => t.live.command(n, v), st, 'front', t.cam.cameraId);
     if (c2 === 'stop') { t.live.command('camera', false); }
+    if (c2 === 'zoom-in' || c2 === 'zoom-out') { // show the new zoom right away; the phone's state confirms it
+      const z = nextZoom(st, c2 === 'zoom-in' ? 1 : -1); t.live.command('zoom', z);
+      if (t.live.state) { t.live.state.zoom = z; t.live.render(); }
+    }
     if (c2 === 'rotate') rotateCamera(t.cam);
     if (c2 === 'sound') { t.live.video.muted = !t.live.video.muted; t.live.video.play().catch(() => {}); t.live.render(); }
     if (c2 === 'full') toggleFullscreen(thumb, t.live.video);
@@ -314,19 +327,23 @@ class TileLive {
       : live ? (this.connected ? ['● LIVE', 'live'] : ['CONNECTING…', 'standby'])
       : this.turningOn ? ['STARTING…', 'standby'] : s.hotStop ? ['🔥 HOT — OFF', 'off'] : s.watchPaused ? ['PAUSED', 'standby'] : ['STANDBY', 'standby'];
     const chip = li.querySelector('.chip.tl'); chip.textContent = status[0]; chip.className = `chip tl ${status[1]}`;
+    const side = li.querySelector('.chip.side');
+    side.hidden = !live; side.textContent = s.facing === 'front' ? '🤳 Front' : '📷 Back';
     li.classList.toggle('is-live', live && this.connected);
     li.querySelector('.play').hidden = !paired || !this.online || live || this.turningOn;
     li.querySelector('.tile-ctl').hidden = !paired || !this.online;
     li.querySelector('.tile-ctl.right').hidden = !live || !this.connected;
+    if (!paired || !this.online) li.querySelector('.gear-pop').hidden = true;
     li.querySelector('[data-c=sound]').textContent = this.video.muted ? '🔇' : '🔊';
     li.querySelector('[data-c=full]').textContent = isFullscreen(li.querySelector('.thumb')) ? '🗗' : '⛶';
-    const ctl = li.querySelector('.tile-ctl');
+    const ctl = li.querySelector('.gear-pop');
     const flip = ctl.querySelector('[data-c=flip]');
-    flip.disabled = !live;
-    flip.textContent = s.facing === 'front' ? 'Back' : 'Front'; // the camera you switch to
-    flip.title = `Switch to the ${flip.textContent.toLowerCase()} camera`;
+    flip.disabled = !live; ctl.querySelector('[data-c=stop]').disabled = !live;
+    flip.textContent = s.facing === 'front' ? '🔄 Switch to back camera' : '🔄 Switch to front camera';
     const lb = lightView(s, 'back', this.cam.cameraId, () => this.render()), lf = lightView(s, 'front', this.cam.cameraId, () => this.render());
     const bb = ctl.querySelector('[data-c=back]'), fb = ctl.querySelector('[data-c=front]');
+    renderZoom(s, live, ctl.querySelector('[data-c=zoom-out]'), ctl.querySelector('[data-c=zoom-in]'), ctl.querySelector('.zoom-val'));
+    bb.textContent = lightLabel('🔦 Back light', lb); fb.textContent = lightLabel('💡 Front light', lf);
     bb.classList.toggle('active', lb.lit); bb.classList.toggle('pending', lb.pending); bb.classList.toggle('warn', lb.failed);
     bb.disabled = s.hasTorch === false;
     fb.classList.toggle('active', lf.lit); fb.classList.toggle('pending', lf.pending); fb.classList.toggle('warn', lf.failed);
@@ -584,16 +601,22 @@ function applyState() {
   $('torchBtn').title = s.hasTorch ? '' : 'This phone has no flashlight on this camera';
   const lb = lightView(s, 'back', current.cameraId, applyState), lf = lightView(s, 'front', current.cameraId, applyState);
   $('torchBtn').classList.toggle('active', lb.lit); $('torchBtn').classList.toggle('warn', lb.failed);
-  $('torchBtn').textContent = lb.lit ? '🔦 Back light on' : lb.pending ? '🔦 Back light: turning on…' : lb.failed ? '🔦 Back light: not lit ⚠' : '🔦 Back light';
+  $('torchBtn').textContent = lightLabel('🔦 Back light', lb);
   $('frontLightBtn').classList.toggle('active', lf.lit); $('frontLightBtn').classList.toggle('warn', lf.failed);
-  $('frontLightBtn').textContent = lf.lit ? '💡 Front light on' : lf.pending ? '💡 Front light: turning on…' : lf.failed ? '💡 Front light: not lit ⚠' : '💡 Front light';
+  $('frontLightBtn').textContent = lightLabel('💡 Front light', lf);
   $('frontLightBtn').title = s.frontLed ? 'Front LED' : 'No front LED: the phone screen becomes a white light';
   const lightWarn = lightProblem(s) || (lb.failed ? notLitMsg('back', s) : lf.failed ? notLitMsg('front', s) : '');
   if (lightWarn) $('remoteMsg').textContent = lightWarn;
   $('ringBtn').classList.toggle('active', s.ringing);
   $('ringBtn').textContent = s.ringing ? '🔕 Stop ring' : '🔔 Ring';
-  $('flipBtn').disabled = !streaming;
-  $('flipBtn').textContent = s.facing === 'front' ? '📷 Back camera' : '🤳 Front camera'; // the camera you switch to
+  $('flipBtn').disabled = !streaming; $('rotateBtn').disabled = !streaming;
+  renderZoom(s, streaming, $('zoomOut'), $('zoomIn'), $('zoomVal'));
+  $('gearBtn').hidden = !camOnline || !remote;
+  if ($('gearBtn').hidden) $('gearMenu').hidden = true;
+  $('flipBtn').textContent = s.facing === 'front' ? '🔄 Switch to back camera' : '🔄 Switch to front camera';
+  // Which camera you're looking at, on the video itself.
+  $('sideChip').hidden = !streaming;
+  $('sideChip').textContent = s.facing === 'front' ? '🤳 Front camera' : '📷 Back camera';
   if (s.volume !== null && document.activeElement !== $('volume')) $('volume').value = s.volume;
   $('quality').value = s.quality;
   renderAlarms(s);
@@ -680,6 +703,20 @@ function lightView(s, which, camId, rerender) {
   const failed = Date.now() - askedAt.get(key) > 4000;
   return { asked, lit, pending: !failed, failed };
 }
+// Remote zoom (the phone crops its sensor): steps up to what this camera allows.
+const ZOOMS = [1, 1.5, 2, 3, 4, 6, 8];
+function nextZoom(s, dir) {
+  const cur = s.zoom || 1, max = s.maxZoom || 1;
+  const steps = [...new Set([...ZOOMS.filter((z) => z < max), max])];
+  return dir > 0 ? (steps.find((z) => z > cur + 0.01) ?? max) : ([...steps].reverse().find((z) => z < cur - 0.01) ?? 1);
+}
+function renderZoom(s, on, out, inn, val) {
+  const cur = s.zoom || 1, max = s.maxZoom || 1;
+  val.textContent = `${Math.round(cur * 10) / 10}×`;
+  out.disabled = !on || cur <= 1.01; inn.disabled = !on || cur >= max - 0.01;
+  val.title = max > 1 ? `Up to ${Math.round(max * 10) / 10}× on this camera` : 'This camera has no zoom';
+}
+const lightLabel = (name, v) => `${name}: ${v.lit ? 'on' : v.pending ? 'turning on…' : v.failed ? 'not lit ⚠' : 'off'}`;
 const notLitMsg = (which, s) => which === 'back'
   ? '⚠ The back light didn\'t come on.' + (s.openSide === 'front' ? ' This phone may not allow it while the front camera is on: switch to the back camera.' : '')
   : s.frontLed ? '⚠ The front light didn\'t come on.'
@@ -705,8 +742,14 @@ function command(name, value) {
   ws?.readyState === 1 && ws.send(JSON.stringify({ type: 'command', name, value }));
 }
 $('camOnBtn').onclick = () => { $('camOnBtn').disabled = true; $('offHint').textContent = 'Turning the camera on…'; command('camera', true); };
-$('camOffBtn').onclick = () => command('camera', false);
-$('flipBtn').onclick = () => command('flip');
+function zoomBy(dir) { if (!camState) return; const z = nextZoom(camState, dir); command('zoom', z); camState.zoom = z; applyState(); }
+$('zoomIn').onclick = () => zoomBy(1);
+$('zoomOut').onclick = () => zoomBy(-1);
+$('camOffBtn').onclick = () => { command('camera', false); $('gearMenu').hidden = true; };
+$('flipBtn').onclick = () => { command('flip'); $('gearMenu').hidden = true; };
+$('gearBtn').onclick = (e) => { e.stopPropagation(); $('gearMenu').hidden = !$('gearMenu').hidden; };
+document.addEventListener('click', (e) => { if (!e.target.closest('#gearMenu') && !e.target.closest('#gearBtn')) $('gearMenu').hidden = true; });
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('gearMenu').hidden = true; });
 // Toggle by what is really lit: not lit → (try to) turn on; lit → off. A stuck "asked" request is cleared first.
 function toggleLight(send, s, which, camId) {
   const v = lightView(s || {}, which, camId, () => {}), name = which === 'back' ? 'torch' : 'frontLight';

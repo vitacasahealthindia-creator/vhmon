@@ -248,7 +248,8 @@ class Streamer(private val ctx: Context, private var device: Device, private val
             val src = f.createVideoSource(false).also { videoSource = it }
             val cam = TorchCamera(ctx, back, lightFor(back),
                 onError = { msg -> post { Log.w(TAG, msg); setStatus(msg, Kind.BAD); stopMedia() } },
-                onTorchActual = { lit -> post { lightActual = lit; sendState() } })
+                onTorchActual = { lit -> post { lightActual = lit; sendState() } },
+                onOpened = { post { sendState() } })
             camera = cam
             cam.initialize(helper, ctx, src.capturerObserver)
             val (w, h) = size(quality)
@@ -412,6 +413,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
             "vibrate" -> actions.vibrate()
             "volume" -> { (value as? Number)?.let { actions.volume = it.toInt() }; sendState() }
             "quality" -> if (value == "480p" || value == "720p") setQuality(value as String)
+            "zoom" -> (value as? Number)?.let { z -> camera?.setZoom(z.toFloat()) { post { sendState() } } }
             "alarm-add" -> (value as? JSONObject)?.let { Alarms.add(ctx, it.optString("time"), it.optString("label"), it.optBoolean("daily"), it.optString("mode", "speak"), it.optString("lang").ifEmpty { null }); sendState() }
             "say" -> (value as? JSONObject)?.let { v ->
                 v.optString("text").trim().takeIf { it.isNotEmpty() }?.let {
@@ -439,7 +441,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
         .put("lightActual", lightActual ?: JSONObject.NULL).put("lightError", lightError ?: JSONObject.NULL)
         .put("ringing", actions.ringing)
         .put("facing", if (back) "back" else "front").put("volume", actions.volume)
-        .put("quality", quality).put("startedBy", startedBy ?: JSONObject.NULL)
+        .put("quality", quality).put("zoom", camera?.zoom?.toDouble() ?: 1.0).put("maxZoom", camera?.maxZoom?.toDouble() ?: 1.0).put("startedBy", startedBy ?: JSONObject.NULL)
         .put("name", device.name).put("personaIcon", device.personaIcon).put("personaName", device.personaName)
         .put("alarms", Alarms.toJson(ctx)).put("canAlarm", true).put("tz", java.util.TimeZone.getDefault().id)
         .put("voices", org.json.JSONArray(announcer.voices))
