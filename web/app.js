@@ -1,6 +1,6 @@
 // vhmon web app: sign-in, cameras per account (/<handle>/<slug>), personas, live view, talk-back, local recording.
 const $ = (id) => document.getElementById(id);
-const VIEWS = ['loading', 'landingView', 'authView', 'handleView', 'listView', 'accountView', 'liveView', 'notFoundView'];
+const VIEWS = ['loading', 'landingView', 'authView', 'handleView', 'listView', 'accountView', 'liveView', 'alertsView', 'notFoundView'];
 const show = (id) => { if (id !== 'listView') closeTiles(); for (const v of VIEWS) $(v).hidden = v !== id; window.scrollTo(0, 0); };
 const wsUrl = (q) => `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?${new URLSearchParams(q)}`;
 document.querySelectorAll('.origin').forEach((e) => { e.textContent = location.host; });
@@ -42,9 +42,10 @@ document.addEventListener('click', (e) => {
 
 let routing = Promise.resolve();
 function route() { routing = routing.then(doRoute, doRoute); return routing; }
-// Routes: /  (public home) · /login · /signup · /account · /<handle> (my devices) · /<handle>/<device>
+// Routes: /  (public home) · /login · /signup · /account · /<handle> (my devices) · /<handle>/<device> (live)
+//         · /<handle>/<device>/alerts (its alerts + alert settings)
 async function doRoute() {
-  closeLive(); hideMenu();
+  closeLive(); closeAlertsPage(); hideMenu();
   const path = location.pathname.replace(/\/+$/, '') || '/';
   const session = (await sb.auth.getSession()).data.session;
   me = null;
@@ -66,7 +67,7 @@ async function doRoute() {
     return doRoute();
   }
   if (path === '/account') return renderAccount();
-  const m = path.match(/^\/([^/]+)(?:\/([^/]+))?$/);
+  const m = path.match(/^\/([^/]+)(?:\/([^/]+)(\/alerts)?)?$/);
   if (m && !m[2]) {
     if (m[1].toLowerCase() !== me.handle) return show('notFoundView');
     document.title = `My devices · vhmon`;
@@ -74,9 +75,12 @@ async function doRoute() {
     return;
   }
   if (m) {
-    try { openLive(await api(`/api/cameras/by-path/${encodeURIComponent(m[1])}/${encodeURIComponent(m[2])}`)); }
-    catch { show('notFoundView'); }
-    return;
+    let cam;
+    try { cam = await api(`/api/cameras/by-path/${encodeURIComponent(m[1])}/${encodeURIComponent(m[2])}`); }
+    catch { return show('notFoundView'); }
+    // Old links (…#policy) now live on the alerts page.
+    if (!m[3] && location.hash === '#policy') { history.replaceState(null, '', `${cam.url}/alerts`); return openAlertsPage(cam); }
+    return m[3] ? openAlertsPage(cam) : openLive(cam);
   }
   show('notFoundView');
 }
@@ -142,6 +146,7 @@ async function renderList() {
     let t = tiles.get(c.cameraId);
     if (!t) { t = makeTile(c); tiles.set(c.cameraId, t); }
     t.cam = c; t.live.cam = c;
+    setRotation(t.live.video, c.settings?.rotation);
     if ($('camList').children[i] !== t.li) $('camList').insertBefore(t.li, $('camList').children[i] || null);
     fillTile(t);
   });
@@ -150,6 +155,25 @@ function closeTiles() { for (const t of tiles.values()) { t.live.close(); t.li.r
 
 // Full screen on the tile itself (its controls stay on top). iPhone Safari can only full-screen the video.
 const isFullscreen = (el) => (document.fullscreenElement || document.webkitFullscreenElement) === el;
+// ---------- Rotation: the phone can be mounted any way round; viewers turn the picture to match ----------
+// Saved with the camera (settings.rotation), so every tile, page and viewer shows it the same way.
+function setRotation(video, deg) { video.dataset.rot = String(deg || 0); fitRotation(video); rotObs.observe(video.parentElement); }
+function fitRotation(video) {
+  const deg = +video.dataset.rot || 0, st = video.style;
+  if (deg % 180 === 0) { Object.assign(st, { position: '', width: '', height: '', left: '', top: '', transform: deg ? 'rotate(180deg)' : '' }); return; }
+  // Sideways: give the video the box's height as its width (and vice versa), centre it, then turn it.
+  const w = video.parentElement.clientWidth, h = video.parentElement.clientHeight;
+  Object.assign(st, { position: 'absolute', width: `${h}px`, height: `${w}px`, left: `${(w - h) / 2}px`, top: `${(h - w) / 2}px`, transform: `rotate(${deg}deg)` });
+}
+const rotObs = new ResizeObserver((es) => es.forEach((e) => e.target.querySelectorAll('video[data-rot]').forEach(fitRotation)));
+async function rotateCamera(cam) {
+  const deg = ((cam.settings?.rotation || 0) + 90) % 360;
+  cam.settings = { ...cam.settings, rotation: deg };
+  if (current?.cameraId === cam.cameraId) { current.settings = cam.settings; setRotation($('video'), deg); }
+  const t = tiles.get(cam.cameraId); if (t) { t.cam.settings = cam.settings; setRotation(t.live.video, deg); }
+  try { await api(`/api/cameras/${cam.cameraId}`, { method: 'PATCH', body: { rotation: deg } }); } catch {}
+}
+
 function toggleFullscreen(el, video) {
   if (isFullscreen(el)) return (document.exitFullscreen || document.webkitExitFullscreen)?.call(document);
   if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
@@ -177,6 +201,7 @@ function makeTile(c) {
       </div>
       <div class="tile-ctl right" hidden>
         <button data-c="stop" title="Stop the camera">⏹</button>
+        <button data-c="rotate" title="Turn the picture 90°">⟳</button>
         <button data-c="sound" title="Sound">🔇</button>
         <button data-c="full" title="Full screen">⛶</button>
       </div>
@@ -189,6 +214,7 @@ function makeTile(c) {
   // Live: open the device page. Not live: ▶ turns the camera on right here.
   thumb.onclick = (e) => {
     if (e.target.closest('.tile-ctl') || e.target.closest('.play')) return;
+    if (e.target.closest('.chip.tr')) return go(`${t.cam.url}/alerts`); // 🚨 N → that device's alerts
     if (t.live.isLive()) go(t.cam.url); else if (!t.live.online) go(t.cam.url);
   };
   li.querySelector('.play').onclick = (e) => { e.stopPropagation(); t.live.turnOn(); };
@@ -196,9 +222,10 @@ function makeTile(c) {
     e.stopPropagation();
     const c2 = e.target.closest('[data-c]')?.dataset.c; const st = t.live.state || {};
     if (c2 === 'flip') t.live.command('flip');
-    if (c2 === 'back') t.live.command('torch', !st.torch);
-    if (c2 === 'front') t.live.command('frontLight', !st.frontLight);
+    if (c2 === 'back') toggleLight((n, v) => t.live.command(n, v), st, 'back', t.cam.cameraId);
+    if (c2 === 'front') toggleLight((n, v) => t.live.command(n, v), st, 'front', t.cam.cameraId);
     if (c2 === 'stop') { t.live.command('camera', false); }
+    if (c2 === 'rotate') rotateCamera(t.cam);
     if (c2 === 'sound') { t.live.video.muted = !t.live.video.muted; t.live.video.play().catch(() => {}); t.live.render(); }
     if (c2 === 'full') toggleFullscreen(thumb, t.live.video);
   }; });
@@ -216,7 +243,7 @@ function fillTile(t) {
   Object.assign(li.querySelector('.chip.br'), { hidden: !bat, textContent: bat ? `🔋${bat.battery}%${bat.charging ? '⚡' : ''}` : '' });
   li.querySelector('.l1').textContent = [c.persona.name, c.policy?.mode === 'watch' ? '👁 watching' : null].filter(Boolean).join(' · ') || c.url;
   li.querySelector('.l2').textContent = !c.paired ? 'Pair a phone to start'
-    : c.online ? `${NETWORK[p?.network] || 'online'}${p ? ` · ${Math.round(p.tempC)}°C` : ''}`
+    : c.online ? `${NETWORK[p?.network] || 'online'}${p ? ` · ${Math.round(p.tempC)}°C${p.tempC >= 42 ? ' 🔥 hot — ⏹ to cool it' : ''}` : ''}`
     : p ? `last seen ${ago(Date.now() - p.at)}` : 'offline';
   t.live.render();
 }
@@ -285,7 +312,7 @@ class TileLive {
     const li = this.li, s = this.state || {}, live = this.isLive(), paired = this.cam.paired;
     const status = !paired ? ['NOT PAIRED', 'off'] : !this.online ? ['OFFLINE', 'off']
       : live ? (this.connected ? ['● LIVE', 'live'] : ['CONNECTING…', 'standby'])
-      : this.turningOn ? ['STARTING…', 'standby'] : s.watchPaused ? ['PAUSED', 'standby'] : ['STANDBY', 'standby'];
+      : this.turningOn ? ['STARTING…', 'standby'] : s.hotStop ? ['🔥 HOT — OFF', 'off'] : s.watchPaused ? ['PAUSED', 'standby'] : ['STANDBY', 'standby'];
     const chip = li.querySelector('.chip.tl'); chip.textContent = status[0]; chip.className = `chip tl ${status[1]}`;
     li.classList.toggle('is-live', live && this.connected);
     li.querySelector('.play').hidden = !paired || !this.online || live || this.turningOn;
@@ -298,13 +325,14 @@ class TileLive {
     flip.disabled = !live;
     flip.textContent = s.facing === 'front' ? 'Back' : 'Front'; // the camera you switch to
     flip.title = `Switch to the ${flip.textContent.toLowerCase()} camera`;
-    ctl.querySelector('[data-c=back]').classList.toggle('active', !!s.torch);
-    ctl.querySelector('[data-c=back]').disabled = s.hasTorch === false;
-    ctl.querySelector('[data-c=front]').classList.toggle('active', !!s.frontLight);
-    ctl.querySelector('[data-c=front]').title = s.frontLed ? 'Front light' : 'Front light (phone screen)';
-    const warn = lightProblem(s);
-    ctl.querySelector('[data-c=back]').classList.toggle('warn', !!warn && s.openSide === 'back');
-    ctl.title = warn;
+    const lb = lightView(s, 'back', this.cam.cameraId, () => this.render()), lf = lightView(s, 'front', this.cam.cameraId, () => this.render());
+    const bb = ctl.querySelector('[data-c=back]'), fb = ctl.querySelector('[data-c=front]');
+    bb.classList.toggle('active', lb.lit); bb.classList.toggle('pending', lb.pending); bb.classList.toggle('warn', lb.failed);
+    bb.disabled = s.hasTorch === false;
+    fb.classList.toggle('active', lf.lit); fb.classList.toggle('pending', lf.pending); fb.classList.toggle('warn', lf.failed);
+    bb.title = lb.lit ? 'Back light is on' : lb.failed ? notLitMsg('back', s) : 'Back light';
+    fb.title = lf.lit ? 'Front light is on' : lf.failed ? notLitMsg('front', s) : s.frontLed ? 'Front light' : 'Front light (phone screen)';
+    ctl.title = lightProblem(s);
     updatePlayAll();
   }
 }
@@ -328,7 +356,7 @@ $('devMenu').onclick = async (e) => {
   if (!act || !c) return;
   hideMenu();
   if (act === 'watch') go(c.url);
-  else if (act === 'policy') go(`${c.url}#policy`);
+  else if (act === 'policy') go(`${c.url}/alerts`);
   else if (act === 'edit') openCamDialog(c);
   else if (act === 'pair') {
     try { const r = await api(`/api/cameras/${c.cameraId}/pair-code`, { method: 'POST' }); showPairCode(c.cameraId, r.pairCode); }
@@ -452,9 +480,31 @@ function openLive(cam) {
   $('manageInfo').textContent = `Link: ${location.host}${cam.url} · ${cam.paired ? `paired ${new Date(cam.pairedAt).toLocaleDateString()}` : 'not paired yet'}`
     + ` · remote control ${cam.fullControl ? 'allowed' : 'not allowed'} on the phone`;
   connectWs();
-  loadAlerts(); renderPolicy();
+  loadAlerts();
   $('backHome').href = `/${me.handle}`;
-  if (location.hash === '#policy') { $('policyBox').open = true; setTimeout(() => $('policyBox').scrollIntoView({ behavior: 'smooth' }), 300); }
+  $('alertsLink').href = `${cam.url}/alerts`;
+  setRotation($('video'), cam.settings?.rotation);
+}
+
+// ---------- Alerts page: /<handle>/<device>/alerts ----------
+let alertsPoll = null;
+function openAlertsPage(cam) {
+  current = cam;
+  show('alertsView');
+  $('alertsName').textContent = `${cam.persona.icon} ${cam.name}`;
+  document.title = `Alerts · ${cam.name} · vhmon`;
+  $('alertsBack').href = cam.url;
+  $('alertsState').textContent = cam.policy?.mode === 'watch' ? '👁 Watching' : 'On demand';
+  $('alertsState').className = `pill ${cam.policy?.mode === 'watch' ? 'ok' : ''}`;
+  $('policyMsg').textContent = '';
+  loadAlerts(); renderPolicy(); renderPush();
+  // New alerts show up here within seconds (and beep); push covers the page being closed.
+  alertsPoll = setInterval(() => { if (!document.hidden) loadAlerts(true); }, 10_000);
+}
+function closeAlertsPage() {
+  clearInterval(alertsPoll); alertsPoll = null;
+  if ($('alertsView').hidden) return;
+  current = null;
 }
 
 function closeLive() {
@@ -515,13 +565,15 @@ const isStreaming = () => camOnline && (camState ? camState.streaming : true);
 function applyState() {
   if (!current) return;
   const s = camState, streaming = isStreaming(), remote = !!s?.fullControl;
+  if (!streaming) $('hotHint').hidden = true;
   if (!camOnline) { teardownPeer(); setState(current.paired ? 'Camera offline' : 'Not paired yet', 'bad'); }
   else if (!streaming) { teardownPeer(); setState('Camera off'); }
   else if (!pc) startPeer();
   $('offPanel').hidden = !camOnline || streaming;
   $('camOnBtn').hidden = !remote; $('camOnBtn').disabled = false;
-  $('offHint').textContent = s?.watchPaused ? '👁 Watching is paused. Turning the camera on resumes it.' : remote ? '' : 'Start it on the phone, or allow remote control in vhmon.';
-  $('offText').textContent = s?.watchPaused ? 'Camera stopped (watching paused)' : 'Camera is off';
+  $('offHint').textContent = s?.hotStop ? '🔥 The phone got too hot (45°C+) and turned its camera off to cool down. You can turn it back on; watching resumes by itself once it cools to 40°C.'
+    : s?.watchPaused ? '👁 Watching is paused. Turning the camera on resumes it.' : remote ? '' : 'Start it on the phone, or allow remote control in vhmon.';
+  $('offText').textContent = s?.hotStop ? '🔥 Camera off — phone too hot' : s?.watchPaused ? 'Camera stopped (watching paused)' : 'Camera is off';
   $('remote').hidden = !camOnline || !remote;
   $('noRemote').hidden = !camOnline || !s || remote;
   if (!s) return;
@@ -530,12 +582,13 @@ function applyState() {
   if (s.watching && streaming) $('remoteMsg').textContent = $('remoteMsg').textContent || '👁 Watching: the camera is analysed on the phone. Stopping it pauses watching until you turn it on again.';
   $('torchBtn').disabled = !s.hasTorch; // works with the camera off too (night light)
   $('torchBtn').title = s.hasTorch ? '' : 'This phone has no flashlight on this camera';
-  $('torchBtn').classList.toggle('active', s.torch);
-  $('torchBtn').textContent = s.torch ? '🔦 Back light on' : '🔦 Back light';
-  $('frontLightBtn').classList.toggle('active', !!s.frontLight);
-  $('frontLightBtn').textContent = s.frontLight ? '💡 Front light on' : '💡 Front light';
+  const lb = lightView(s, 'back', current.cameraId, applyState), lf = lightView(s, 'front', current.cameraId, applyState);
+  $('torchBtn').classList.toggle('active', lb.lit); $('torchBtn').classList.toggle('warn', lb.failed);
+  $('torchBtn').textContent = lb.lit ? '🔦 Back light on' : lb.pending ? '🔦 Back light: turning on…' : lb.failed ? '🔦 Back light: not lit ⚠' : '🔦 Back light';
+  $('frontLightBtn').classList.toggle('active', lf.lit); $('frontLightBtn').classList.toggle('warn', lf.failed);
+  $('frontLightBtn').textContent = lf.lit ? '💡 Front light on' : lf.pending ? '💡 Front light: turning on…' : lf.failed ? '💡 Front light: not lit ⚠' : '💡 Front light';
   $('frontLightBtn').title = s.frontLed ? 'Front LED' : 'No front LED: the phone screen becomes a white light';
-  const lightWarn = lightProblem(s);
+  const lightWarn = lightProblem(s) || (lb.failed ? notLitMsg('back', s) : lf.failed ? notLitMsg('front', s) : '');
   if (lightWarn) $('remoteMsg').textContent = lightWarn;
   $('ringBtn').classList.toggle('active', s.ringing);
   $('ringBtn').textContent = s.ringing ? '🔕 Stop ring' : '🔔 Ring';
@@ -614,6 +667,24 @@ $('alarmForm').onsubmit = (e) => {
 };
 
 // The phone reports what its open camera really did with the flash, and any light error.
+// A light button shows "on" only when the phone says the light is really lit. Asked but not lit: "turning on…" for a
+// few seconds, then a warning. (Older vhmon doesn't report it: fall back to what was asked.)
+const askedAt = new Map();
+function lightView(s, which, camId, rerender) {
+  const asked = which === 'back' ? !!s.torch : !!s.frontLight;
+  const litField = which === 'back' ? s.backLit : s.frontLit;
+  const lit = litField == null ? asked : litField;
+  const key = `${camId}:${which}`;
+  if (!asked || lit) { askedAt.delete(key); return { asked, lit, pending: false, failed: false }; }
+  if (!askedAt.has(key)) { askedAt.set(key, Date.now()); setTimeout(rerender, 4500); }
+  const failed = Date.now() - askedAt.get(key) > 4000;
+  return { asked, lit, pending: !failed, failed };
+}
+const notLitMsg = (which, s) => which === 'back'
+  ? '⚠ The back light didn\'t come on.' + (s.openSide === 'front' ? ' This phone may not allow it while the front camera is on: switch to the back camera.' : '')
+  : s.frontLed ? '⚠ The front light didn\'t come on.'
+  : '⚠ The front light (white screen) isn\'t showing. The phone may be blocking full-screen pop-ups for vhmon: allow them in Settings → Apps → vhmon → Notifications.';
+
 function lightProblem(s) {
   // The phone switches a light off again when it can't light it, and says why.
   const why = {
@@ -636,8 +707,15 @@ function command(name, value) {
 $('camOnBtn').onclick = () => { $('camOnBtn').disabled = true; $('offHint').textContent = 'Turning the camera on…'; command('camera', true); };
 $('camOffBtn').onclick = () => command('camera', false);
 $('flipBtn').onclick = () => command('flip');
-$('torchBtn').onclick = () => command('torch', !camState?.torch);
-$('frontLightBtn').onclick = () => command('frontLight', !camState?.frontLight);
+// Toggle by what is really lit: not lit → (try to) turn on; lit → off. A stuck "asked" request is cleared first.
+function toggleLight(send, s, which, camId) {
+  const v = lightView(s || {}, which, camId, () => {}), name = which === 'back' ? 'torch' : 'frontLight';
+  if (v.lit) return send(name, false);
+  if (v.asked) { askedAt.delete(`${camId}:${which}`); send(name, false); return setTimeout(() => send(name, true), 400); }
+  send(name, true);
+}
+$('torchBtn').onclick = () => current && toggleLight(command, camState, 'back', current.cameraId);
+$('frontLightBtn').onclick = () => current && toggleLight(command, camState, 'front', current.cameraId);
 $('ringBtn').onclick = () => command('ring', !camState?.ringing);
 $('vibrateBtn').onclick = () => command('vibrate');
 $('volume').onchange = () => command('volume', Number($('volume').value));
@@ -706,6 +784,8 @@ function showCamInfo(i, at = Date.now()) {
     return [dt, dd];
   }));
   $('phonePanel').hidden = false;
+  // Hot phone: suggest stopping the camera (⏹ Stop camera; ▶ / Turn camera on brings it back any time).
+  $('hotHint').hidden = !(hot && isStreaming());
   $('phoneAge').textContent = `updated ${ago(Date.now() - phoneAt)}`;
 }
 setInterval(() => { if (phoneInfo && current) $('phoneAge').textContent = `updated ${ago(Date.now() - phoneAt)}`; }, 30000);
@@ -740,10 +820,9 @@ $('soundBtn').onclick = () => {
   $('soundBtn').textContent = v.muted ? '🔇 Tap for sound' : '🔊 Sound on';
 };
 
-$('fullBtn').onclick = () => {
-  const el = $('video');
-  (el.requestFullscreen || el.webkitEnterFullscreen)?.call(el);
-};
+// Full screen on the stage (not the bare video) so a rotated picture stays rotated.
+$('fullBtn').onclick = () => toggleFullscreen($('video').parentElement, $('video'));
+$('rotateBtn').onclick = () => current && rotateCamera(current);
 
 // ---------- Talk-back ----------
 async function startTalk() {
@@ -805,12 +884,17 @@ window.addEventListener('beforeunload', (e) => { if (rec) { e.preventDefault(); 
 // ---------- Alerts ----------
 let alerts = [];
 const KIND = { noise: '🔊 Loud noise', motion: '🚶 Movement', inactivity: '⏳ No movement', help: '🆘 Help button', test: '🧪 Test',
-  cry: '😢 Crying', scream: '😱 Screaming', glass: '💥 Glass/thud', 'help-words': '🗣 Help words', fall: '🤕 Fall', 'bed-exit': '🛏 Left bed', face: '🙂 Face' };
+  hot: '🔥 Phone too hot', cry: '😢 Crying', scream: '😱 Screaming', glass: '💥 Glass/thud', 'help-words': '🗣 Help words', fall: '🤕 Fall', 'bed-exit': '🛏 Left bed', face: '🙂 Face' };
 const when = (t) => new Date(t).toLocaleString([], { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
 
-async function loadAlerts() {
+async function loadAlerts(quiet = false) {
   if (!current) return;
-  try { alerts = await api(`/api/alerts?cameraId=${current.cameraId}`); } catch { alerts = []; }
+  const cam = current, before = new Set(alerts.map((a) => a.id));
+  let list;
+  try { list = await api(`/api/alerts?cameraId=${cam.cameraId}`); } catch { list = quiet ? alerts : []; }
+  if (current !== cam) return;
+  if (quiet && list.some((a) => !a.acked_at && !before.has(a.id))) beep();
+  alerts = list;
   renderAlerts();
 }
 function renderAlerts() {
@@ -828,8 +912,11 @@ function renderAlerts() {
     }
     return li;
   }));
-  const open = alerts.find((a) => !a.acked_at);
-  $('alertBanner').hidden = !open;
+  const open = alerts.find((a) => !a.acked_at), openN = alerts.filter((a) => !a.acked_at).length;
+  $('alertsLinkInfo').textContent = [openN ? `${openN} new` : alerts.length ? 'No new alerts' : 'No alerts yet',
+    current?.policy ? policySummary(current.policy) : null].filter(Boolean).join(' · ');
+  $('alertsLink').classList.toggle('has-open', openN > 0);
+  $('alertBanner').hidden = !open || $('liveView').hidden;
   if (open) { $('alertBannerText').textContent = `${KIND[open.kind] || open.kind}: ${open.message}`; $('alertBannerAck').onclick = () => ack(open.id); }
 }
 function onLiveAlert(a) {
@@ -849,7 +936,7 @@ function beep() {
   } catch {}
 }
 $('testAlertBtn').onclick = async () => {
-  try { await api(`/api/cameras/${current.cameraId}/test-alert`, { method: 'POST' }); }
+  try { await api(`/api/cameras/${current.cameraId}/test-alert`, { method: 'POST' }); loadAlerts(true); }
   catch (e) { alert(e.message); }
 };
 
@@ -857,26 +944,28 @@ $('testAlertBtn').onclick = async () => {
 const b64ToBytes = (b64) => { const p = '='.repeat((4 - (b64.length % 4)) % 4); const raw = atob((b64 + p).replace(/-/g, '+').replace(/_/g, '/')); return Uint8Array.from(raw, (c) => c.charCodeAt(0)); };
 async function renderPush() {
   const supported = 'serviceWorker' in navigator && 'PushManager' in window && config?.vapidPublicKey;
+  const btns = document.querySelectorAll('.push-btn'), stat = (t) => document.querySelectorAll('.push-status').forEach((e) => { e.textContent = t; });
   if (!supported) {
-    $('pushBtn').hidden = true;
-    $('pushStatus').textContent = !config?.vapidPublicKey ? '' : 'This browser can\'t receive alerts. On iPhone, first add vhmon to the Home Screen.';
+    btns.forEach((b) => { b.hidden = true; });
+    stat(!config?.vapidPublicKey ? '' : 'This browser can\'t receive alerts. On iPhone, first add vhmon to the Home Screen.');
     return;
   }
   const reg = await navigator.serviceWorker.ready;
   const sub = await reg.pushManager.getSubscription();
-  $('pushBtn').hidden = !!sub && Notification.permission === 'granted';
-  $('pushStatus').textContent = sub && Notification.permission === 'granted' ? '🔔 Alerts are on for this device.'
-    : Notification.permission === 'denied' ? 'Notifications are blocked for this site in your browser settings.' : 'Turn on alerts to hear about events even when this page is closed.';
+  btns.forEach((b) => { b.hidden = !!sub && Notification.permission === 'granted'; });
+  stat(sub && Notification.permission === 'granted' ? '🔔 Alerts are on for this device.'
+    : Notification.permission === 'denied' ? 'Notifications are blocked for this site in your browser settings.' : 'Turn on alerts to hear about events even when this page is closed.');
 }
-$('pushBtn').onclick = async () => {
+document.querySelectorAll('.push-btn').forEach((b) => { b.onclick = turnOnPush; });
+async function turnOnPush() {
   try {
     if ((await Notification.requestPermission()) !== 'granted') return renderPush();
     const reg = await navigator.serviceWorker.ready;
     const sub = (await reg.pushManager.getSubscription()) || await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(config.vapidPublicKey) });
     await api('/api/push/subscribe', { method: 'POST', body: sub.toJSON() });
-  } catch (e) { $('pushStatus').textContent = `Could not turn on alerts: ${e.message}`; return; }
+  } catch (e) { document.querySelectorAll('.push-status').forEach((el) => { el.textContent = `Could not turn on alerts: ${e.message}`; }); return; }
   renderPush();
-};
+}
 
 // ---------- Watch policy ----------
 const SENS = { low: 'only very loud', medium: 'normal', high: 'quiet sounds too' };

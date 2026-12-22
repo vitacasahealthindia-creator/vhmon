@@ -58,6 +58,8 @@ class Streamer(private val ctx: Context, private var device: Device, private val
 
     private companion object {
         const val TAG = "vhmon"
+        const val HOT_OFF_C = 45.0 // battery temperature that turns the camera off (see checkHeat)
+        const val COOL_C = 40.0
         const val AUTO_OFF_MS = 2 * 60_000L // camera started from the web turns off 2 min after the last viewer leaves
         @Volatile var webrtcReady = false
         fun bitrateFor(q: String) = if (q == "720p") 1_200_000 else 600_000
@@ -79,6 +81,11 @@ class Streamer(private val ctx: Context, private var device: Device, private val
     private val watcher = Watcher { kind, msg -> post { sendAlert(kind, msg) } }
     private var watching = false
     private var watchPaused = false // the web stopped the camera while the policy says watch; "camera on" resumes
+    // Heat protection: at 45°C the phone turns its camera, mic, lights and watching off by itself (an app can't power
+    // the phone off). The web can turn the camera back on; watching resumes by itself once the phone is down to 40°C.
+    private var hotStop = false   // camera is off because of heat
+    private var hotEpisode = false // already stopped once in this hot spell (don't fight the user if they turn it back on)
+    private var hotWasWatching = false
     private val pendingAlerts = mutableListOf<JSONObject>() // raised while offline; sent on reconnect
 
     private var factory: PeerConnectionFactory? = null
@@ -146,6 +153,8 @@ class Streamer(private val ctx: Context, private var device: Device, private val
                 .createPeerConnectionFactory()
             applySettings(device.settings)
             Alarms.rescheduleAll(ctx)
+            runCatching { cm.registerTorchCallback(torchCb, null) }
+            ScreenLight.onLit = { lit -> post { if (screenLit != lit) { screenLit = lit; Log.i(TAG, "screen light lit=$lit"); sendState() } } }
             statusTask = exec.scheduleWithFixedDelay({ reportHealth(); applyWatch(); if (watching) watcher.tick() }, 5, 60, TimeUnit.SECONDS)
             sendState()
             connectWs()
@@ -160,6 +169,8 @@ class Streamer(private val ctx: Context, private var device: Device, private val
         if (stopped) return@post
         stopped = true
         statusTask?.cancel(false)
+        runCatching { cm.unregisterTorchCallback(torchCb) }
+        ScreenLight.onLit = null
         watcher.stopOwnMic()
         ws?.close(1000, "stopped"); ws = null
         stopMedia()
@@ -177,6 +188,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
     /** Camera on/off from the web. In watch mode, off pauses watching until it's turned on again. */
     private fun setCameraRemote(on: Boolean) {
         if (on) {
+            hotStop = false
             watchPaused = false
             if (watcher.shouldWatch()) applyWatch() else startMedia("remote")
         } else {
@@ -292,6 +304,21 @@ class Streamer(private val ctx: Context, private var device: Device, private val
         cm.cameraIdList.firstOrNull { val c = cm.getCameraCharacteristics(it)
             c.get(CameraCharacteristics.LENS_FACING) == facing && c.get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true }
     }.getOrNull()
+    // What each LED is really doing, as Android reports it (only while its camera isn't open; then the camera's
+    // own capture results say, see lightActual). The web shows a light as on only when it really is.
+    private val torchOn = mutableMapOf<String, Boolean>()
+    private var screenLit = false
+    private val torchCb = object : CameraManager.TorchCallback() {
+        override fun onTorchModeChanged(id: String, enabled: Boolean) { post { if (torchOn[id] != enabled) { torchOn[id] = enabled; sendState() } } }
+        override fun onTorchModeUnavailable(id: String) { post { if (torchOn.remove(id) != null) sendState() } }
+    }
+    private fun ledLit(id: String?, isBack: Boolean): Boolean = when {
+        id == null -> false
+        streaming && back == isBack -> lightActual == true
+        else -> torchOn[id] == true
+    }
+    private fun backLit() = ledLit(ledBack, true)
+    private fun frontLit() = if (ledFront != null) ledLit(ledFront, false) else screenLit
     private val ledBack by lazy { ledFacing(CameraMetadata.LENS_FACING_BACK) }
     private val ledFront by lazy { ledFacing(CameraMetadata.LENS_FACING_FRONT) }
 
@@ -407,6 +434,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
     private fun stateJson() = JSONObject()
         .put("streaming", streaming).put("fullControl", device.fullControl)
         .put("torch", backLight).put("hasTorch", ledBack != null).put("frontLight", frontLight).put("frontLed", ledFront != null)
+        .put("backLit", backLit()).put("frontLit", frontLit())
         .put("openSide", if (streaming) (if (back) "back" else "front") else JSONObject.NULL)
         .put("lightActual", lightActual ?: JSONObject.NULL).put("lightError", lightError ?: JSONObject.NULL)
         .put("ringing", actions.ringing)
@@ -415,6 +443,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
         .put("name", device.name).put("personaIcon", device.personaIcon).put("personaName", device.personaName)
         .put("alarms", Alarms.toJson(ctx)).put("canAlarm", true).put("tz", java.util.TimeZone.getDefault().id)
         .put("voices", org.json.JSONArray(announcer.voices))
+        .put("hotStop", hotStop)
         .put("watching", watching).put("watchPaused", watchPaused && watcher.shouldWatch()).put("helpButton", watcher.helpButtonEnabled())
 
     private fun sendState() {
@@ -623,11 +652,33 @@ class Streamer(private val ctx: Context, private var device: Device, private val
     private fun reportHealth() {
         if (stopped) return
         val s = health.snapshot(peers.values.count { it.connected }, online, streaming)
+        checkHeat(s.getDouble("tempC"), s.getInt("thermal"))
         lastHealth = health.line(s)
         each { it.onHealth(lastHealth) }
         health.appendCsv(s)
         Log.i(TAG, "health $s")
         send(JSONObject().put("type", "status").put("info", s))
+    }
+
+    private fun checkHeat(tempC: Double, thermal: Int) {
+        val tooHot = tempC >= HOT_OFF_C || thermal >= 4 // 4 = THERMAL_STATUS_CRITICAL
+        if (tooHot && !hotEpisode && (streaming || watching)) {
+            hotEpisode = true; hotStop = true; hotWasWatching = watching
+            Log.w(TAG, "too hot (${tempC}°C, thermal $thermal): camera, mic and lights off")
+            backLight = false; frontLight = false; applyLights()
+            actions.ring(false)
+            setCameraRemote(false) // pauses watching too
+            sendAlert("hot", "Phone is ${"%.0f".format(tempC)}°C — camera turned off to cool down")
+            sendState()
+        } else if (hotEpisode && tempC <= COOL_C && thermal < 3) {
+            hotEpisode = false
+            if (hotStop) {
+                hotStop = false
+                Log.i(TAG, "cooled to ${tempC}°C")
+                if (hotWasWatching) { watchPaused = false; applyWatch() } // keep watching the patient
+                sendState()
+            }
+        }
     }
 
     private fun fatal(text: String) {

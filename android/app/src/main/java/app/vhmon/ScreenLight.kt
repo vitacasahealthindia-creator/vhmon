@@ -26,6 +26,8 @@ object ScreenLight {
     private const val NOTIF_ID = 5
     @Volatile var on = false; private set
     @Volatile internal var activity: ScreenLightActivity? = null
+    /** Told when the white screen is really showing (true) or not (false): over the lock screen, the screen on. */
+    @Volatile var onLit: ((Boolean) -> Unit)? = null
 
     fun set(ctx: Context, enable: Boolean) {
         on = enable
@@ -56,5 +58,7 @@ class ScreenLightActivity : Activity() {
             text = "Light turned on from the web"
         })
     }
+    override fun onResume() { super.onResume(); ScreenLight.onLit?.invoke(true) }
+    override fun onPause() { ScreenLight.onLit?.invoke(false); super.onPause() }
     override fun onDestroy() { if (ScreenLight.activity === this) ScreenLight.activity = null; super.onDestroy() }
 }

@@ -29,11 +29,12 @@ v1 turns that phone into a camera that the caregiver can watch live, from anywhe
 ### Web app structure (SaaS, decided 2026-12-21)
 - `/` public home page (what vhmon does, use cases, how it works, privacy) with Sign in / Create account.
 - `/login`, `/signup`; any number of users. `/<handle>` is each user's bookmarkable home: their devices as a
-  YouTube-style grid (16:9 tile, status chip, battery, ⋮ menu per device: watch, watch policy, edit, pair a new
+  YouTube-style grid (16:9 tile, status chip, battery, ⋮ menu per device: watch, alerts & settings, edit, pair a new
   phone, copy link, delete). Tiles play live (muted) by themselves when the device is watching or its camera is
-  on; ▶ on a tile turns the camera on and plays it in place; each tile has 🔄 flip, 🔦 back light and 💡 front light
-  (front LED, or the phone's screen as a white light; both lights can be on together). `/<handle>/<device>` is
-  the device page. `/account` has account details,
+  on; ▶ on a tile turns the camera on and plays it in place; each tile has Front/Back camera, 🔦 back light and 💡 front light
+  (front LED, or the phone's screen as a white light; both lights can be on together), ⏹ stop and ⟳ rotate (90° steps,
+  saved per device, so a phone can be mounted any way round). `/<handle>/<device>` is the device page (live);
+  `/<handle>/<device>/alerts` holds that device's alerts and all its alert/watch settings (push opens it). `/account` has account details,
   sign out and **delete account** (all data). A bookmarked private link signs in first, then returns to it.
 
 ### Accounts, camera URLs, personas
@@ -107,7 +108,11 @@ WhatsApp, server-side recording, iOS camera app.
   flashlight while streaming), a foreground service of type `camera|microphone` started during setup and
   kept running (signaling stays connected, camera opens on command), wake lock, guided battery-optimisation exemption per OEM
   (Xiaomi/Realme/Oppo/Vivo/Samsung), thermal listener that drops resolution/fps and then pauses video
-  if the phone overheats, "charge limit" advice for always-plugged phones.
+  if the phone overheats, "charge limit" advice for always-plugged phones. **Heat cut-off (built):** at 45°C battery
+  temperature (or Android's critical thermal status) the phone turns its camera, mic, lights and watching off by itself
+  and sends a "🔥 Phone too hot" alert; the web shows "Camera off — phone too hot". The web user can turn it back on
+  (it won't cut off again in the same hot spell); watching resumes by itself once the phone cools to 40°C. An ordinary
+  app cannot power the phone off. ⏹/▶ on the web stop and start the camera at any time to save battery and heat.
 - **Privacy (DPDP Act 2023):** we store account + camera metadata (name, slug, persona) only. Phone status
   and location are relayed live to the owner, never stored. The camera
   phone shows a visible "streaming" indicator and plays a chime when someone connects or the camera is

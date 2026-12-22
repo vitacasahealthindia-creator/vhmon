@@ -142,7 +142,13 @@ async function updateCamera(userId, cameraId, patch) {
   if (patch.persona !== undefined) {
     Object.assign(upd, cleanPersona(patch.persona));
     // A new persona type brings its defaults; keep settings the user already changed for the same type.
-    if (upd.persona_type !== cam.persona_type) upd.settings = { ...PERSONAS[upd.persona_type].settings, policy: cam.settings?.policy };
+    if (upd.persona_type !== cam.persona_type) upd.settings = { ...PERSONAS[upd.persona_type].settings, policy: cam.settings?.policy, rotation: cam.settings?.rotation };
+  }
+  // How viewers turn the picture (the phone can be mounted any way round): 0, 90, 180 or 270 degrees clockwise.
+  if (patch.rotation !== undefined) {
+    const r = Number(patch.rotation);
+    if (![0, 90, 180, 270].includes(r)) throw new UserError('Rotation must be 0, 90, 180 or 270.');
+    upd.settings = { ...(upd.settings || cam.settings || {}), rotation: r };
   }
   const { data, error } = await sb.from('cameras').update(upd).eq('id', cam.id).select(COLS).single();
   if (error?.code === '23505') throw new UserError('You already have a camera with that link name.', 409);

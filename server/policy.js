@@ -89,6 +89,6 @@ function cleanPolicy(input, persona, ownCameraIds = null) {
 const policyOf = (cam) => (cam?.settings?.policy ? cleanPolicy(cam.settings.policy, cam.persona_type) : defaultPolicy(cam?.persona_type));
 
 // What the phone may report.
-const ALERT_KINDS = ['noise', 'motion', 'inactivity', 'help', 'cry', 'scream', 'glass', 'help-words', 'fall', 'bed-exit', 'face', 'test'];
+const ALERT_KINDS = ['noise', 'motion', 'inactivity', 'help', 'cry', 'scream', 'glass', 'help-words', 'fall', 'bed-exit', 'face', 'hot', 'test'];
 
 module.exports = { DETECTORS, defaultPolicy, cleanPolicy, policyOf, ALERT_KINDS };

@@ -52,7 +52,7 @@ home broadbands, but often fails between mobile networks (CGNAT).
 - Real-network test: [`docs/NETWORK-TEST.md`](docs/NETWORK-TEST.md).
 
 ## Web routes
-`/` public home · `/login` · `/signup` · `/account` · `/<handle>` (a user's devices) · `/<handle>/<slug>` (a device).
+`/` public home · `/login` · `/signup` · `/account` · `/<handle>` (a user's devices) · `/<handle>/<slug>` (a device, live) · `/<handle>/<slug>/alerts` (that device's alerts and alert settings; push notifications open it).
 The server serves `web/index.html` for all of them; `web/app.js` routes on the client. `DELETE /api/me` deletes
 the account and everything under it.
 
@@ -67,7 +67,7 @@ API (browser sends `Authorization: Bearer <Supabase access token>`):
 | `GET /api/config` | Supabase URL + publishable key + personas (public) |
 | `GET /api/me` · `PUT /api/me/handle {handle}` | account; handle is set once |
 | `GET /api/cameras` · `POST /api/cameras {name, slug?, persona:{type,name}}` | list (with `online`, `streaming`, `phone:{battery, charging, tempC, network, at}`) / add (returns a `pairCode`) |
-| `GET /api/cameras/by-path/:handle/:slug` · `GET/PATCH/DELETE /api/cameras/:id` | one camera |
+| `GET /api/cameras/by-path/:handle/:slug` · `GET/PATCH/DELETE /api/cameras/:id` | one camera (PATCH: name, slug, persona, rotation 0/90/180/270) |
 | `POST /api/cameras/:id/pair-code` | new code to pair or re-pair a phone |
 
 ## Watch policy and alerts

@@ -277,8 +277,8 @@ const appPage = (req, res, next) => (/^[a-z0-9][a-z0-9-]{2,29}$/i.test(req.param
   ? res.sendFile(path.join(WEB, 'index.html')) : next());
 app.get('/:handle', appPage);
 
-// Camera pages: /<handle>/<slug> is the web app; it loads the camera after sign-in.
-app.get('/:handle/:slug', (req, res, next) =>
+// Camera pages: /<handle>/<slug> (live) and /<handle>/<slug>/alerts are the web app; it loads the camera after sign-in.
+app.get(['/:handle/:slug', '/:handle/:slug/alerts'], (req, res, next) =>
   (/^[a-z0-9][a-z0-9-]{2,29}$/i.test(req.params.handle) && !['api', 'ws', 'vendor'].includes(req.params.handle) ? res.sendFile(path.join(WEB, 'index.html')) : next()));
 
 // ---- signaling ------------------------------------------------------------------
@@ -373,7 +373,7 @@ async function raiseAlert(cameraId, kind, message, { bypassCooldown = false } = 
   for (const v of viewersOf(cameraId).values()) send(v, { type: 'alert', alert });
   const title = `${db.PERSONAS[cam.persona_type]?.icon || '📷'} ${cam.name}`;
   // Actions: push to the owner's devices, and speak/ring on the owner's other vhmon phones.
-  if (p.actions.notify) pushToUser(cam.owner_id, { title, body: message, url: await cameraUrl(cam), tag: alert.id, alertId: alert.id }).catch(() => {});
+  if (p.actions.notify) pushToUser(cam.owner_id, { title, body: message, url: `${await cameraUrl(cam)}/alerts`, tag: alert.id, alertId: alert.id }).catch(() => {});
   for (const o of p.actions.otherPhones) {
     const phone = cameraSockets.get(o.cameraId);
     const target = phone && (await db.getCamera(o.cameraId));
@@ -449,6 +449,8 @@ function pickState(s) {
   return {
     streaming: b(s.streaming), fullControl: b(s.fullControl), torch: b(s.torch), ringing: b(s.ringing),
     frontLight: b(s.frontLight), frontLed: b(s.frontLed),
+    // What the lights really do (phone-reported); null from older vhmon that doesn't say.
+    backLit: typeof s.backLit === 'boolean' ? s.backLit : null, frontLit: typeof s.frontLit === 'boolean' ? s.frontLit : null,
     openSide: s.openSide === 'back' || s.openSide === 'front' ? s.openSide : null,
     lightActual: typeof s.lightActual === 'boolean' ? s.lightActual : null,
     lightError: typeof s.lightError === 'string' ? s.lightError.slice(0, 160) : null,
@@ -464,7 +466,7 @@ function pickState(s) {
     })) : [],
     canAlarm: s.canAlarm !== false,
     tz: typeof s.tz === 'string' ? s.tz.slice(0, 64) : null,
-    watching: b(s.watching), watchPaused: b(s.watchPaused), helpButton: b(s.helpButton),
+    watching: b(s.watching), watchPaused: b(s.watchPaused), hotStop: b(s.hotStop), helpButton: b(s.helpButton),
     voices: Array.isArray(s.voices) ? s.voices.filter((l) => typeof l === 'string' && isLang(l)).slice(0, 30) : null,
   };
 }

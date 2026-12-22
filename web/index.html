@@ -110,7 +110,7 @@
   <!-- User home: /<handle> — devices as a video grid -->
   <main id="listView" class="wide-main" hidden>
     <div class="row-between"><h2>My devices</h2><div class="row"><button id="playAllBtn" class="ghost" hidden>▶ Play all</button><button id="addBtn">+ Add device</button></div></div>
-    <div class="row-between push-row"><span id="pushStatus" class="muted small-inline"></span><button id="pushBtn" class="ghost small-btn" hidden>🔔 Get alerts on this device</button></div>
+    <div class="row-between push-row"><span id="pushStatus" class="muted small-inline push-status"></span><button id="pushBtn" class="ghost small-btn push-btn" hidden>🔔 Get alerts on this device</button></div>
     <ul id="camList" class="tiles"></ul>
     <p id="emptyMsg" class="muted">No devices yet. Tap <b>+ Add device</b>, then open vhmon on the spare phone and type the code.</p>
   </main>
@@ -118,7 +118,7 @@
   <!-- Per-device ⋮ menu -->
   <div id="devMenu" class="menu" hidden role="menu">
     <a data-act="watch" role="menuitem">▶ Watch</a>
-    <a data-act="policy" role="menuitem">🛡️ Watch policy &amp; alerts</a>
+    <a data-act="policy" role="menuitem">🚨 Alerts &amp; settings</a>
     <a data-act="edit" role="menuitem">✏️ Edit name, persona, link</a>
     <a data-act="pair" role="menuitem">🔗 Pair a new phone</a>
     <a data-act="copy" role="menuitem">📋 Copy link</a>
@@ -194,6 +194,7 @@
     <div class="controls">
       <button id="talkBtn">🎙️ Talk</button>
       <button id="recBtn">⏺ Record</button>
+      <button id="rotateBtn" class="ghost" title="Turn the picture 90° (for a phone mounted sideways or upside down)">⟳ Rotate</button>
       <button id="fullBtn" class="ghost">⛶</button>
     </div>
     <div id="remote" class="remote" hidden>
@@ -238,16 +239,42 @@
     <div id="phonePanel" class="card phone" hidden>
       <div class="row-between"><h3>📱 Phone</h3><span id="phoneAge" class="muted small-inline"></span></div>
       <dl id="phoneFacts"></dl>
+      <p id="hotHint" class="bad-text small" hidden>🔥 The phone is hot. Press ⏹ Stop camera to let it cool and save battery — turn it back on from here any time.</p>
     </div>
     <p class="muted small">Recordings are saved only on this device. Keep this page open while recording.</p>
+    <a id="alertsLink" class="card alerts-link" href="#">
+      <span><b>🚨 Alerts &amp; watch settings</b><br><span id="alertsLinkInfo" class="muted small-inline"></span></span>
+      <span class="chev">›</span>
+    </a>
+
+    <details class="manage">
+      <summary>Manage camera</summary>
+      <div class="controls">
+        <button id="editBtn" class="ghost">Edit</button>
+        <button id="repairBtn" class="ghost">Pair a new phone</button>
+        <button id="deleteBtn" class="ghost danger-text">Delete</button>
+      </div>
+      <p id="manageInfo" class="muted small"></p>
+    </details>
+  </section>
+
+  <!-- Alerts + alert settings for one device: /<handle>/<slug>/alerts -->
+  <section id="alertsView" hidden>
+    <div class="topbar">
+      <a href="/" id="alertsBack" class="ghost-link">‹ Live</a>
+      <span id="alertsName"></span>
+      <span id="alertsState" class="pill"></span>
+    </div>
+    <div class="row-between push-row"><span class="muted small-inline push-status"></span><button class="ghost small-btn push-btn" hidden>🔔 Get alerts on this device</button></div>
     <div class="card alerts-card">
       <div class="row-between"><h3>🚨 Alerts</h3><button id="testAlertBtn" class="ghost small-btn">Send test alert</button></div>
       <ul id="alertList"></ul>
       <p id="alertEmpty" class="muted small-inline">No alerts yet.</p>
     </div>
 
-    <details class="card policy" id="policyBox">
-      <summary><b>🛡️ Watch policy</b> <span id="policySummary" class="muted small-inline"></span></summary>
+    <div class="card policy" id="policyBox">
+      <h3>🛡️ Alert settings</h3>
+      <p id="policySummary" class="muted small-inline"></p>
       <form id="policyForm">
         <h4>Camera</h4>
         <label class="radio"><input type="radio" name="mode" value="on-demand"> <span><b>On demand</b> — camera off until you switch it on from here</span></label>
@@ -267,19 +294,10 @@
         <label>💬 When I acknowledge, the phone says <input id="pAck" maxlength="200" placeholder="e.g. Help is coming"></label>
         <label>Don't repeat the same alert for <input id="pCooldown" type="number" min="1" max="120" class="n"> minutes</label>
         <p class="muted small-inline">SMS, email and phone calls: coming (they need a paid provider).</p>
-        <div class="row"><span id="policyMsg" class="muted small-inline"></span><button id="policySave">Save policy</button></div>
+        <div class="row"><span id="policyMsg" class="muted small-inline"></span><button id="policySave">Save settings</button></div>
       </form>
-    </details>
+    </div>
 
-    <details class="manage">
-      <summary>Manage camera</summary>
-      <div class="controls">
-        <button id="editBtn" class="ghost">Edit</button>
-        <button id="repairBtn" class="ghost">Pair a new phone</button>
-        <button id="deleteBtn" class="ghost danger-text">Delete</button>
-      </div>
-      <p id="manageInfo" class="muted small"></p>
-    </details>
   </section>
 
   <section id="notFoundView" hidden>
