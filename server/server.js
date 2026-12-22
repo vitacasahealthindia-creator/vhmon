@@ -449,6 +449,9 @@ function pickState(s) {
   return {
     streaming: b(s.streaming), fullControl: b(s.fullControl), torch: b(s.torch), ringing: b(s.ringing),
     frontLight: b(s.frontLight), frontLed: b(s.frontLed),
+    openSide: s.openSide === 'back' || s.openSide === 'front' ? s.openSide : null,
+    lightActual: typeof s.lightActual === 'boolean' ? s.lightActual : null,
+    lightError: typeof s.lightError === 'string' ? s.lightError.slice(0, 160) : null,
     hasTorch: b(s.hasTorch), facing: s.facing === 'front' ? 'front' : 'back',
     volume: Number.isInteger(s.volume) ? Math.max(0, Math.min(100, s.volume)) : null,
     quality: s.quality === '720p' ? '720p' : '480p',

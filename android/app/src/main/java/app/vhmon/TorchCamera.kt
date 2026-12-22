@@ -30,7 +30,12 @@ import kotlin.math.abs
  *
  * All camera work runs on the SurfaceTextureHelper's thread.
  */
-class TorchCamera(private val ctx: Context, back: Boolean, torch: Boolean, private val onError: (String) -> Unit) : VideoCapturer {
+class TorchCamera(
+    private val ctx: Context, back: Boolean, torch: Boolean,
+    private val onError: (String) -> Unit,
+    /** What the camera actually did with its flash (from capture results): true = lit. Null = it doesn't say. */
+    private val onTorchActual: (Boolean?) -> Unit = {},
+) : VideoCapturer {
     private companion object { const val TAG = "vhmon-cam" }
 
     private val manager = ctx.getSystemService(Context.CAMERA_SERVICE) as CameraManager
@@ -140,9 +145,26 @@ class TorchCamera(private val ctx: Context, back: Boolean, torch: Boolean, priva
                 set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
                 set(CaptureRequest.FLASH_MODE, if (torch && hasTorch) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF)
             }.build()
-            cs.setRepeatingRequest(req, null, handler)
+            Log.i(TAG, "request: camera ${cameraId} ${if (back) "back" else "front"} flash=${if (torch && hasTorch) "TORCH" else "OFF"} (asked=$torch, hasFlash=$hasTorch)")
+            cs.setRepeatingRequest(req, results, handler)
         } catch (e: Exception) {
             fail("Camera request failed: ${e.message}")
+        }
+    }
+
+    // Read the flash state the camera reports, and pass on changes only.
+    private var lastActual: Boolean? = null
+    private var reported = false
+    private val results = object : CameraCaptureSession.CaptureCallback() {
+        override fun onCaptureCompleted(s: CameraCaptureSession, r: android.hardware.camera2.CaptureRequest, res: android.hardware.camera2.TotalCaptureResult) {
+            val st = res.get(android.hardware.camera2.CaptureResult.FLASH_STATE)
+            val mode = res.get(android.hardware.camera2.CaptureResult.FLASH_MODE)
+            val lit = if (st == null) null else st == android.hardware.camera2.CameraMetadata.FLASH_STATE_FIRED || st == android.hardware.camera2.CameraMetadata.FLASH_STATE_PARTIAL
+            if (!reported || lit != lastActual) {
+                reported = true; lastActual = lit
+                Log.i(TAG, "result: flashMode=$mode flashState=$st → lit=$lit")
+                onTorchActual(lit)
+            }
         }
     }
 

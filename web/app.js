@@ -297,6 +297,9 @@ class TileLive {
     ctl.querySelector('[data-c=back]').disabled = s.hasTorch === false;
     ctl.querySelector('[data-c=front]').classList.toggle('active', !!s.frontLight);
     ctl.querySelector('[data-c=front]').title = s.frontLed ? 'Front light' : 'Front light (phone screen)';
+    const warn = lightProblem(s);
+    ctl.querySelector('[data-c=back]').classList.toggle('warn', !!warn && s.openSide === 'back');
+    ctl.title = warn;
     updatePlayAll();
   }
 }
@@ -525,6 +528,8 @@ function applyState() {
   $('frontLightBtn').classList.toggle('active', !!s.frontLight);
   $('frontLightBtn').textContent = s.frontLight ? '💡 Front light on' : '💡 Front light';
   $('frontLightBtn').title = s.frontLed ? 'Front LED' : 'No front LED: the phone screen becomes a white light';
+  const lightWarn = lightProblem(s);
+  if (lightWarn) $('remoteMsg').textContent = lightWarn;
   $('ringBtn').classList.toggle('active', s.ringing);
   $('ringBtn').textContent = s.ringing ? '🔕 Stop ring' : '🔔 Ring';
   $('flipBtn').disabled = !streaming;
@@ -599,6 +604,14 @@ $('alarmForm').onsubmit = (e) => {
   command('alarm-add', { time: $('alarmTime').value, label: $('alarmLabel').value.trim(), daily: $('alarmDaily').checked, mode: $('alarmMode').value, lang: $('alarmLang').value });
   $('alarmLabel').value = '';
 };
+
+// The phone reports what its open camera really did with the flash, and any light error.
+function lightProblem(s) {
+  const asked = s.openSide === 'back' ? s.torch : s.openSide === 'front' && s.frontLed ? s.frontLight : null;
+  if (asked && s.lightActual === false) return `⚠ The phone didn't turn on the ${s.openSide} light while its camera is on.`;
+  if (s.lightError && (s.torch || s.frontLight)) return `⚠ Light problem on the phone: ${s.lightError}`;
+  return '';
+}
 
 function command(name, value) {
   $('remoteMsg').textContent = '';

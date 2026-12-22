@@ -97,6 +97,8 @@ class Streamer(private val ctx: Context, private var device: Device, private val
     // Lights from the web: back LED, and front (front LED if the phone has one, else the screen as a light).
     private var backLight = false
     private var frontLight = false
+    private var lightActual: Boolean? = null // what the open camera reports for its own flash
+    private var lightError: String? = null
     private var quality = "480p"
     private var autoOff: ScheduledFuture<*>? = null
 
@@ -219,7 +221,9 @@ class Streamer(private val ctx: Context, private var device: Device, private val
             setupAudioRouting()
             val helper = SurfaceTextureHelper.create("vhmon-capture", egl.eglBaseContext).also { surfaceHelper = it }
             val src = f.createVideoSource(false).also { videoSource = it }
-            val cam = TorchCamera(ctx, back, lightFor(back)) { msg -> post { Log.w(TAG, msg); setStatus(msg, Kind.BAD); stopMedia() } }
+            val cam = TorchCamera(ctx, back, lightFor(back),
+                onError = { msg -> post { Log.w(TAG, msg); setStatus(msg, Kind.BAD); stopMedia() } },
+                onTorchActual = { lit -> post { lightActual = lit; sendState() } })
             camera = cam
             cam.initialize(helper, ctx, src.capturerObserver)
             val (w, h) = size(quality)
@@ -256,7 +260,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
         audioSource?.dispose(); audioSource = null
         surfaceHelper?.dispose(); surfaceHelper = null
         val was = streaming
-        streaming = false; startedBy = null
+        streaming = false; startedBy = null; lightActual = null
         if (was) { resetAudioRouting(); Log.i(TAG, "camera off") }
         if (!stopped) applyLights() // keep the lights on without video
         if (!stopped) { sendState(); updateViewers() }
@@ -283,12 +287,15 @@ class Streamer(private val ctx: Context, private var device: Device, private val
 
     private fun setLed(id: String?, on: Boolean) {
         if (id == null) return
-        runCatching { cm.setTorchMode(id, on) }.onFailure { Log.w(TAG, "torch $id: ${it.message}") } // busy while its camera streams
+        runCatching { cm.setTorchMode(id, on) }
+            .onSuccess { Log.i(TAG, "torch mode $id → $on"); if (lightError?.startsWith("torch") == true) lightError = null }
+            .onFailure { Log.w(TAG, "torch mode $id → $on failed: ${it.message}"); if (on) lightError = "torch: ${it.message}" } // e.g. busy while another camera streams
     }
 
     /** Put every light in the state the web asked for, whichever camera is streaming. */
     private fun applyLights() {
         val open = if (streaming && camera != null) back else null // which side's camera is open (it controls its own LED)
+        Log.i(TAG, "lights: back=$backLight front=$frontLight open=${open?.let { if (it) "back" else "front" } ?: "none"} ledBack=$ledBack ledFront=$ledFront")
         camera?.setTorch(lightFor(back))
         if (open != true) setLed(ledBack, backLight)
         if (open != false) setLed(ledFront, frontLight && ledFront != null)
@@ -382,6 +389,8 @@ class Streamer(private val ctx: Context, private var device: Device, private val
     private fun stateJson() = JSONObject()
         .put("streaming", streaming).put("fullControl", device.fullControl)
         .put("torch", backLight).put("hasTorch", ledBack != null).put("frontLight", frontLight).put("frontLed", ledFront != null)
+        .put("openSide", if (streaming) (if (back) "back" else "front") else JSONObject.NULL)
+        .put("lightActual", lightActual ?: JSONObject.NULL).put("lightError", lightError ?: JSONObject.NULL)
         .put("ringing", actions.ringing)
         .put("facing", if (back) "back" else "front").put("volume", actions.volume)
         .put("quality", quality).put("startedBy", startedBy ?: JSONObject.NULL)

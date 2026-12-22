@@ -158,3 +158,4 @@ button.danger { background:var(--danger); color:#fff; }
 .tile .thumb:fullscreen video, .tile .thumb:-webkit-full-screen video { object-fit:contain; }
 .tile .thumb:fullscreen .tile-ctl button { width:3rem; height:3rem; font-size:1.4rem; }
 .tile .thumb:fullscreen .tile-ctl.right { bottom:1rem; } .tile .thumb:fullscreen .chip.br { bottom:4.5rem; }
+.tile-ctl button.warn { background:var(--danger); color:#fff; }
