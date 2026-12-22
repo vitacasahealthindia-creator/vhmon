@@ -110,10 +110,13 @@
   <!-- User home: /<handle> — devices as a video grid -->
   <main id="listView" class="wide-main" hidden>
     <div class="row-between"><h2>My devices</h2><div class="row"><button id="playAllBtn" class="ghost" hidden>▶ Play all</button><button id="addBtn">+ Add device</button></div></div>
-    <div class="row-between push-row"><span id="pushStatus" class="muted small-inline push-status"></span><button id="pushBtn" class="ghost small-btn push-btn" hidden>🔔 Get alerts on this device</button></div>
+    <div class="row-between push-row"><span class="alerts-head"><a id="pushStatus" href="#" class="muted small-inline push-status" title="Open alerts &amp; alert settings"></a><button id="alertsTotal" class="alert-badge" hidden title="Open alerts"></button></span><button id="pushBtn" class="ghost small-btn push-btn" hidden>🔔 Get alerts on this device</button></div>
     <ul id="camList" class="tiles"></ul>
     <p id="emptyMsg" class="muted">No devices yet. Tap <b>+ Add device</b>, then open vhmon on the spare phone and type the code.</p>
   </main>
+
+  <!-- Alerts & alert settings of one device, as a pop-up over the devices page (the #alertsView section moves in here) -->
+  <dialog id="alertsDlg" class="alerts-dlg"><button id="alertsDlgClose" class="ghost dlg-x" aria-label="Close">✕</button></dialog>
 
   <!-- Per-device ⋮ menu -->
   <div id="devMenu" class="menu" hidden role="menu">
@@ -184,6 +187,10 @@
     <div class="stage">
       <video id="video" playsinline autoplay muted></video>
       <span id="sideChip" class="chip tl side" hidden></span>
+      <!-- Drag to make the video bigger/smaller: right edge, bottom edge, or the corner. Double-click resets. -->
+      <div class="grip grip-r" data-g="r" title="Drag to resize · double-click to reset"></div>
+      <div class="grip grip-b" data-g="b" title="Drag to resize · double-click to reset"></div>
+      <div class="grip grip-c" data-g="c" title="Drag to resize · double-click to reset"></div>
       <!-- ⚙ on the video: every camera control in one menu -->
       <button id="gearBtn" class="gear" title="Camera settings" aria-haspopup="menu" hidden>⚙</button>
       <div id="gearMenu" class="gear-menu" role="menu" hidden>

@@ -140,6 +140,7 @@ const tiles = new Map(); // cameraId -> { li, cam, live: TileLive }
 async function renderList() {
   try { cams = await api('/api/cameras'); } catch (err) { $('emptyMsg').textContent = err.message; return; }
   $('emptyMsg').hidden = cams.length > 0;
+  renderAlertsHead();
   const ids = new Set(cams.map((c) => c.cameraId));
   for (const [id, t] of tiles) if (!ids.has(id)) { t.live.close(); t.li.remove(); tiles.delete(id); }
   cams.forEach((c, i) => {
@@ -190,10 +191,11 @@ function updatePlayAll() { $('playAllBtn').hidden = ![...tiles.values()].some((t
 function makeTile(c) {
   const li = document.createElement('li');
   li.className = 'tile';
-  li.innerHTML = `<div class="thumb" role="link" tabindex="0">
+  li.innerHTML = `<div class="tile-top"><span class="side-label"></span><button class="alert-badge" hidden title="Open alerts"></button></div>
+    <div class="thumb" role="link" tabindex="0">
       <video muted playsinline autoplay></video><span class="big"></span>
       <button class="play" title="Turn the camera on here">▶</button>
-      <span class="chip tl"></span><span class="chip side" hidden></span><div class="chips-tr"><span class="chip tr" hidden></span><span class="chip bat" hidden></span></div>
+      <span class="chip tl"></span><div class="chips-tr"><span class="chip bat" hidden></span></div>
       <div class="tile-ctl play-bar" hidden>
         <button data-c="playstop" title="Stop the camera">⏹</button>
       </div>
@@ -220,7 +222,6 @@ function makeTile(c) {
   // Live: open the device page. Not live: ▶ turns the camera on right here.
   thumb.onclick = (e) => {
     if (e.closedMenu || e.target.closest('.tile-ctl') || e.target.closest('.play')) return;
-    if (e.target.closest('.chip.tr')) return go(`${t.cam.url}/alerts`); // 🚨 N → that device's alerts
     if (t.live.isLive()) go(t.cam.url); else if (!t.live.online) go(t.cam.url);
   };
   li.querySelector('.play').onclick = (e) => { e.stopPropagation(); t.live.turnOn(); };
@@ -242,6 +243,7 @@ function makeTile(c) {
     if (c2 === 'sound') { t.live.video.muted = !t.live.video.muted; t.live.video.play().catch(() => {}); t.live.render(); }
     if (c2 === 'full') toggleFullscreen(thumb, t.live.video);
   }; });
+  li.querySelector('.tile-top .alert-badge').onclick = (e) => { e.stopPropagation(); openAlertsPopup(t.cam); };
   li.querySelector('.dots').onclick = (e) => { e.stopPropagation(); openMenu(e.currentTarget, t.cam); };
   return t;
 }
@@ -251,7 +253,8 @@ function fillTile(t) {
   li.querySelector('.big').textContent = c.persona.icon;
   li.querySelector('.avatar').textContent = c.persona.icon;
   li.querySelector('b').textContent = c.name;
-  Object.assign(li.querySelector('.chip.tr'), { hidden: !c.openAlerts, textContent: `🚨 ${c.openAlerts}` });
+  // Per-device 🚨 count above the video only when there are several devices (the page header shows the total).
+  Object.assign(li.querySelector('.tile-top .alert-badge'), { hidden: !c.openAlerts || cams.length < 2, textContent: `🚨 ${c.openAlerts}` });
   const bat = t.live.battery ?? p;
   Object.assign(li.querySelector('.chip.bat'), { hidden: !bat, textContent: bat ? `🔋${bat.battery}%${bat.charging ? '⚡' : ''}` : '' });
   li.querySelector('.l1').textContent = [c.persona.name, c.policy?.mode === 'watch' ? '👁 watching' : null].filter(Boolean).join(' · ') || c.url;
@@ -278,7 +281,7 @@ class TileLive {
       if (m.type === 'hello' || m.type === 'camera-status') { this.retry = 0; this.online = m.online; this.state = m.state || null; this.apply(); }
       else if (m.type === 'camera-state') { this.state = m.state; if (m.state.streaming) this.turningOn = false; this.apply(); }
       else if (m.type === 'camera-info' && m.info?.battery !== undefined) { this.battery = { battery: m.info.battery, charging: m.info.charging }; fillTile(tiles.get(this.cam.cameraId) || { li: this.li, cam: this.cam, live: this }); }
-      else if (m.type === 'alert') { this.cam.openAlerts = (this.cam.openAlerts || 0) + 1; fillTile(tiles.get(this.cam.cameraId)); beep(); }
+      else if (m.type === 'alert') { this.cam.openAlerts = (this.cam.openAlerts || 0) + 1; fillTile(tiles.get(this.cam.cameraId)); renderAlertsHead(); beep(); }
       else if (m.type === 'signal' && this.pc) {
         const d = m.data;
         if (d.sdp) await this.pc.setRemoteDescription(d.sdp).catch(() => {});
@@ -327,8 +330,8 @@ class TileLive {
       : live ? (this.connected ? ['● LIVE', 'live'] : ['CONNECTING…', 'standby'])
       : this.turningOn ? ['STARTING…', 'standby'] : s.hotStop ? ['🔥 HOT — OFF', 'off'] : s.watchPaused ? ['PAUSED', 'standby'] : ['STANDBY', 'standby'];
     const chip = li.querySelector('.chip.tl'); chip.textContent = status[0]; chip.className = `chip tl ${status[1]}`;
-    const side = li.querySelector('.chip.side');
-    side.hidden = !live; side.textContent = `You're seeing the ${s.facing === 'front' ? 'front' : 'back'} camera`;
+    // Above the video (outside it): which camera you're seeing.
+    li.querySelector('.side-label').textContent = live ? `You're seeing the ${s.facing === 'front' ? 'front' : 'back'} camera` : '';
     li.classList.toggle('is-live', live && this.connected);
     li.querySelector('.play').hidden = !paired || !this.online || live || this.turningOn;
     li.querySelector('.gear-bar').hidden = !paired || !this.online;
@@ -506,7 +509,43 @@ function openLive(cam) {
   $('backHome').href = `/${me.handle}`;
   $('alertsLink').href = `${cam.url}/alerts`;
   setRotation($('video'), cam.settings?.rotation);
+  applyStageSize(savedStageSize());
 }
+
+// ---------- Resize the live video: drag its right edge, bottom edge or corner (remembered per camera) ----------
+const stageEl = $('video').parentElement;
+let liveSize = null;
+const sizeKey = () => current && `vhmon-size:${current.cameraId}`;
+function savedStageSize() { try { return JSON.parse(localStorage.getItem(sizeKey()) || 'null'); } catch { return null; } }
+function applyStageSize(sz) {
+  liveSize = sz;
+  const st = stageEl.style;
+  if (!sz) { Object.assign(st, { width: '', height: '', aspectRatio: '', marginLeft: '' }); return; }
+  const host = stageEl.parentElement, cs = getComputedStyle(host);
+  const inner = host.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
+  const w = Math.round(Math.min(Math.max(240, sz.w), document.documentElement.clientWidth - 16));
+  const h = Math.round(Math.min(Math.max(150, sz.h), window.innerHeight * 1.5));
+  // Wider than the page column: grow evenly to both sides (stays centred).
+  Object.assign(st, { width: `${w}px`, height: `${h}px`, aspectRatio: 'auto', marginLeft: `${Math.round((inner - w) / 2)}px` });
+}
+window.addEventListener('resize', () => { if (liveSize) applyStageSize(liveSize); });
+stageEl.querySelectorAll('.grip').forEach((g) => {
+  g.addEventListener('pointerdown', (e) => {
+    e.preventDefault(); g.setPointerCapture(e.pointerId);
+    const r = stageEl.getBoundingClientRect(), x0 = e.clientX, y0 = e.clientY, kind = g.dataset.g;
+    const move = (ev) => applyStageSize({
+      w: kind === 'b' ? r.width : r.width + 2 * (ev.clientX - x0), // centred, so the edge follows the pointer
+      h: kind === 'r' ? r.height : r.height + (ev.clientY - y0),
+    });
+    const up = () => {
+      g.removeEventListener('pointermove', move); g.removeEventListener('pointerup', up); g.removeEventListener('pointercancel', up);
+      if (liveSize && sizeKey()) localStorage.setItem(sizeKey(), JSON.stringify(liveSize));
+    };
+    g.addEventListener('pointermove', move); g.addEventListener('pointerup', up); g.addEventListener('pointercancel', up);
+  });
+  g.addEventListener('dblclick', () => { if (sizeKey()) localStorage.removeItem(sizeKey()); applyStageSize(null); });
+  g.addEventListener('click', (e) => e.stopPropagation());
+});
 
 // ---------- Alerts page: /<handle>/<device>/alerts ----------
 let alertsPoll = null;
@@ -523,11 +562,50 @@ function openAlertsPage(cam) {
   // New alerts show up here within seconds (and beep); push covers the page being closed.
   alertsPoll = setInterval(() => { if (!document.hidden) loadAlerts(true); }, 10_000);
 }
-function closeAlertsPage() {
+function closeAlertsPage(refresh = false) {
   clearInterval(alertsPoll); alertsPoll = null;
+  if ($('alertsDlg').contains($('alertsView'))) { // pop-up: put the section back and close
+    $('alertsView').hidden = true; $('notFoundView').before($('alertsView'));
+    if ($('alertsDlg').open) $('alertsDlg').close();
+    current = null;
+    if (refresh && !$('listView').hidden) renderList(); // new alert counts after acknowledging
+    return;
+  }
   if ($('alertsView').hidden) return;
   current = null;
 }
+
+// The same alerts page as a pop-up over the devices page.
+async function openAlertsPopup(cam) {
+  closeAlertsPage();
+  try { cam = await api(`/api/cameras/${cam.cameraId}`); } catch {}
+  current = cam;
+  $('alertsDlg').append($('alertsView'));
+  $('alertsView').hidden = false;
+  $('alertsName').textContent = `${cam.persona.icon} ${cam.name}`;
+  $('alertsBack').href = cam.url;
+  $('alertsState').textContent = cam.policy?.mode === 'watch' ? '👁 Watching' : 'On demand';
+  $('alertsState').className = `pill ${cam.policy?.mode === 'watch' ? 'ok' : ''}`;
+  $('policyMsg').textContent = '';
+  alerts = [];
+  loadAlerts(); renderPolicy(); renderPush();
+  alertsPoll = setInterval(() => { if (!document.hidden) loadAlerts(true); }, 10_000);
+  $('alertsDlg').showModal();
+}
+$('alertsDlgClose').onclick = () => closeAlertsPage(true);
+$('alertsDlg').addEventListener('close', () => { if ($('alertsDlg').contains($('alertsView'))) closeAlertsPage(true); }); // Esc
+$('alertsDlg').addEventListener('click', (e) => { if (e.target === $('alertsDlg')) closeAlertsPage(true); }); // click on the backdrop
+
+// Devices page header: "🔔 Alerts are on for this device" + the 🚨 total; either opens the alerts pop-up
+// (of the device with the most new alerts, or the first device).
+function alertsTarget() { return [...cams].sort((a, b) => (b.openAlerts || 0) - (a.openAlerts || 0))[0]; }
+function renderAlertsHead() {
+  const total = cams.reduce((n, c) => n + (c.openAlerts || 0), 0);
+  Object.assign($('alertsTotal'), { hidden: !total, textContent: `🚨 ${total}` });
+  $('pushStatus').classList.toggle('linky', cams.length > 0);
+}
+$('pushStatus').onclick = (e) => { e.preventDefault(); const c = alertsTarget(); if (c) openAlertsPopup(c); };
+$('alertsTotal').onclick = () => { const c = alertsTarget(); if (c) openAlertsPopup(c); };
 
 function closeLive() {
   if (!current) return;

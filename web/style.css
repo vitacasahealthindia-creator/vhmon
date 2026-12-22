@@ -140,7 +140,7 @@ a.btn.ghost { background:transparent; color:var(--fg); border:1px solid #2b3a49;
 .tile-ctl button:disabled { opacity:.35; }
 .chip { position:absolute; padding:.1rem .45rem; border-radius:.35rem; font-size:.75rem; font-weight:700; background:#000c; color:#fff; }
 .chip.tl { top:.5rem; left:.5rem; }
-.chip.side { font-weight:600; } .tile .chip.side { top:2.1rem; right:.5rem; left:auto; } .stage .chip.side { top:.9rem; right:3.6rem; left:auto; z-index:3; font-size:.85rem; }
+.chip.side { font-weight:600; } .stage .chip.side { top:.9rem; right:3.6rem; left:auto; z-index:3; font-size:.85rem; }
 .chip.live { background:var(--danger); } .chip.standby { background:#2b3a49; } .chip.off { background:#000c; color:var(--muted); }
 .tile .meta { display:flex; gap:.6rem; margin-top:.6rem; align-items:flex-start; }
 .tile .avatar { flex:0 0 2.2rem; height:2.2rem; border-radius:50%; background:var(--card); display:flex; align-items:center; justify-content:center; font-size:1.2rem; }
@@ -201,3 +201,22 @@ button.warn:not(.tile-ctl button) { border-color:var(--danger); color:var(--dang
 .zoom-ctl span { min-width:2.4rem; text-align:center; font-variant-numeric:tabular-nums; }
 .tile .gear-pop .gear-row { min-height:1.65rem; padding:.1rem .5rem; font-size:.8rem; }
 .tile .gear-pop .zoom-ctl button { width:1.6rem; height:1.45rem; }
+/* Resize handles on the live video */
+.grip { position:absolute; z-index:4; touch-action:none; }
+.grip-r { top:0; right:0; bottom:18px; width:10px; cursor:ew-resize; }
+.grip-b { left:0; right:18px; bottom:0; height:10px; cursor:ns-resize; }
+.grip-c { right:0; bottom:0; width:18px; height:18px; cursor:nwse-resize;
+  background:linear-gradient(135deg, transparent 45%, #fff9 45%, #fff9 55%, transparent 55%, transparent 70%, #fff9 70%, #fff9 80%, transparent 80%); }
+.grip-r:hover, .grip-b:hover { background:#ffffff22; }
+.stage:fullscreen .grip, .stage:-webkit-full-screen .grip { display:none; }
+.stage #soundBtn { right:1.6rem; bottom:1rem; }
+/* Devices page: alerts header and the line above each video */
+.alerts-head { display:inline-flex; align-items:center; gap:.5rem; }
+.push-status.linky { cursor:pointer; text-decoration:none; } .push-status.linky:hover { color:var(--fg); text-decoration:underline; }
+.alert-badge { min-height:0; padding:.15rem .55rem; border-radius:1rem; background:var(--danger); color:#fff; font-size:.8rem; font-weight:700; }
+.tile-top { display:flex; align-items:center; justify-content:space-between; gap:.5rem; min-height:1.6rem; margin-bottom:.3rem; }
+.side-label { font-size:.85rem; color:var(--muted); }
+/* Alerts page as a pop-up */
+dialog.alerts-dlg { width:min(96vw, 920px); max-height:90vh; overflow:auto; padding:0; }
+.alerts-dlg #alertsView { max-width:none; padding:0 1rem 1rem; }
+.dlg-x { position:sticky; top:.5rem; float:right; margin:.5rem .5rem 0 0; z-index:2; min-height:0; padding:.3rem .6rem; }
