@@ -217,9 +217,7 @@ function makeTile(c) {
   const thumb = li.querySelector('.thumb');
   // Live: open the device page. Not live: ▶ turns the camera on right here.
   thumb.onclick = (e) => {
-    const pop = li.querySelector('.gear-pop');
-    if (!pop.hidden && !e.target.closest('.tile-ctl')) { pop.hidden = true; return; } // click outside the ⚙ menu closes it
-    if (e.target.closest('.tile-ctl') || e.target.closest('.play')) return;
+    if (e.closedMenu || e.target.closest('.tile-ctl') || e.target.closest('.play')) return;
     if (e.target.closest('.chip.tr')) return go(`${t.cam.url}/alerts`); // 🚨 N → that device's alerts
     if (t.live.isLive()) go(t.cam.url); else if (!t.live.online) go(t.cam.url);
   };
@@ -748,8 +746,19 @@ $('zoomOut').onclick = () => zoomBy(-1);
 $('camOffBtn').onclick = () => { command('camera', false); $('gearMenu').hidden = true; };
 $('flipBtn').onclick = () => { command('flip'); $('gearMenu').hidden = true; };
 $('gearBtn').onclick = (e) => { e.stopPropagation(); $('gearMenu').hidden = !$('gearMenu').hidden; };
-document.addEventListener('click', (e) => { if (!e.target.closest('#gearMenu') && !e.target.closest('#gearBtn')) $('gearMenu').hidden = true; });
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape') $('gearMenu').hidden = true; });
+// A click anywhere outside a ⚙ menu (and its ⚙ button) closes it — on the device page and on every tile.
+// Capture phase, so buttons that stop propagation (⋮, ▶ …) still close it.
+function closeGearMenus(e) {
+  if (!e || (!e.target.closest('#gearMenu') && !e.target.closest('#gearBtn'))) $('gearMenu').hidden = true;
+  document.querySelectorAll('.tile .gear-pop:not([hidden])').forEach((pop) => {
+    const tile = pop.closest('.tile');
+    if (e && (pop.contains(e.target) || tile.querySelector('[data-c=gear]').contains(e.target))) return;
+    pop.hidden = true;
+    if (e && tile.contains(e.target)) e.closedMenu = true; // that click only closes the menu
+  });
+}
+document.addEventListener('click', closeGearMenus, true);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeGearMenus(); });
 // Toggle by what is really lit: not lit → (try to) turn on; lit → off. A stuck "asked" request is cleared first.
 function toggleLight(send, s, which, camId) {
   const v = lightView(s || {}, which, camId, () => {}), name = which === 'back' ? 'torch' : 'frontLight';
