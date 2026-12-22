@@ -193,8 +193,11 @@ function makeTile(c) {
   li.innerHTML = `<div class="thumb" role="link" tabindex="0">
       <video muted playsinline autoplay></video><span class="big"></span>
       <button class="play" title="Turn the camera on here">▶</button>
-      <span class="chip tl"></span><span class="chip side" hidden></span><span class="chip tr" hidden></span><span class="chip br" hidden></span>
-      <div class="tile-ctl" hidden>
+      <span class="chip tl"></span><span class="chip side" hidden></span><div class="chips-tr"><span class="chip tr" hidden></span><span class="chip bat" hidden></span></div>
+      <div class="tile-ctl play-bar" hidden>
+        <button data-c="playstop" title="Stop the camera">⏹</button>
+      </div>
+      <div class="tile-ctl gear-bar" hidden>
         <button data-c="gear" title="Camera settings" aria-haspopup="menu">⚙</button>
       </div>
       <div class="tile-ctl gear-pop" role="menu" hidden>
@@ -202,7 +205,6 @@ function makeTile(c) {
         <div class="gear-row">🔍 Zoom <span class="zoom-ctl"><button data-c="zoom-out" title="Zoom out">−</button><span class="zoom-val">1×</span><button data-c="zoom-in" title="Zoom in">+</button></span></div>
         <button data-c="back" role="menuitem">🔦 Back light</button>
         <button data-c="front" role="menuitem">💡 Front light</button>
-        <button data-c="stop" role="menuitem">⏹ Stop camera</button>
       </div>
       <div class="tile-ctl right" hidden>
         <button data-c="rotate" title="Turn the picture 90°">⟳</button>
@@ -227,11 +229,11 @@ function makeTile(c) {
     const c2 = e.target.closest('[data-c]')?.dataset.c; const st = t.live.state || {};
     const pop = li.querySelector('.gear-pop');
     if (c2 === 'gear') { pop.hidden = !pop.hidden; return; }
-    if (['flip', 'stop'].includes(c2)) pop.hidden = true; // lights stay open so you see them come on
+    if (c2 === 'flip') pop.hidden = true; // lights stay open so you see them come on
     if (c2 === 'flip') t.live.command('flip');
     if (c2 === 'back') toggleLight((n, v) => t.live.command(n, v), st, 'back', t.cam.cameraId);
     if (c2 === 'front') toggleLight((n, v) => t.live.command(n, v), st, 'front', t.cam.cameraId);
-    if (c2 === 'stop') { t.live.command('camera', false); }
+    if (c2 === 'playstop') { if (t.live.isLive() || t.live.turningOn) t.live.command('camera', false); else t.live.turnOn(); }
     if (c2 === 'zoom-in' || c2 === 'zoom-out') { // show the new zoom right away; the phone's state confirms it
       const z = nextZoom(st, c2 === 'zoom-in' ? 1 : -1); t.live.command('zoom', z);
       if (t.live.state) { t.live.state.zoom = z; t.live.render(); }
@@ -251,7 +253,7 @@ function fillTile(t) {
   li.querySelector('b').textContent = c.name;
   Object.assign(li.querySelector('.chip.tr'), { hidden: !c.openAlerts, textContent: `🚨 ${c.openAlerts}` });
   const bat = t.live.battery ?? p;
-  Object.assign(li.querySelector('.chip.br'), { hidden: !bat, textContent: bat ? `🔋${bat.battery}%${bat.charging ? '⚡' : ''}` : '' });
+  Object.assign(li.querySelector('.chip.bat'), { hidden: !bat, textContent: bat ? `🔋${bat.battery}%${bat.charging ? '⚡' : ''}` : '' });
   li.querySelector('.l1').textContent = [c.persona.name, c.policy?.mode === 'watch' ? '👁 watching' : null].filter(Boolean).join(' · ') || c.url;
   li.querySelector('.l2').textContent = !c.paired ? 'Pair a phone to start'
     : c.online ? `${NETWORK[p?.network] || 'online'}${p ? ` · ${Math.round(p.tempC)}°C${p.tempC >= 42 ? ' 🔥 hot — ⏹ to cool it' : ''}` : ''}`
@@ -326,17 +328,22 @@ class TileLive {
       : this.turningOn ? ['STARTING…', 'standby'] : s.hotStop ? ['🔥 HOT — OFF', 'off'] : s.watchPaused ? ['PAUSED', 'standby'] : ['STANDBY', 'standby'];
     const chip = li.querySelector('.chip.tl'); chip.textContent = status[0]; chip.className = `chip tl ${status[1]}`;
     const side = li.querySelector('.chip.side');
-    side.hidden = !live; side.textContent = s.facing === 'front' ? '🤳 Front' : '📷 Back';
+    side.hidden = !live; side.textContent = `You're seeing the ${s.facing === 'front' ? 'front' : 'back'} camera`;
     li.classList.toggle('is-live', live && this.connected);
     li.querySelector('.play').hidden = !paired || !this.online || live || this.turningOn;
-    li.querySelector('.tile-ctl').hidden = !paired || !this.online;
+    li.querySelector('.gear-bar').hidden = !paired || !this.online;
+    // Bottom left: ⏹ stop while the camera is on, ▶ resume while it's off.
+    const ps = li.querySelector('[data-c=playstop]');
+    li.querySelector('.play-bar').hidden = !paired || !this.online;
+    ps.textContent = live || this.turningOn ? '⏹' : '▶';
+    ps.title = live || this.turningOn ? (s.watching ? 'Stop the camera (pauses watching)' : 'Stop the camera') : (s.watchPaused ? 'Resume (camera on, watching again)' : 'Turn the camera on');
     li.querySelector('.tile-ctl.right').hidden = !live || !this.connected;
     if (!paired || !this.online) li.querySelector('.gear-pop').hidden = true;
     li.querySelector('[data-c=sound]').textContent = this.video.muted ? '🔇' : '🔊';
     li.querySelector('[data-c=full]').textContent = isFullscreen(li.querySelector('.thumb')) ? '🗗' : '⛶';
     const ctl = li.querySelector('.gear-pop');
     const flip = ctl.querySelector('[data-c=flip]');
-    flip.disabled = !live; ctl.querySelector('[data-c=stop]').disabled = !live;
+    flip.disabled = !live;
     flip.textContent = s.facing === 'front' ? '🔄 Switch to back camera' : '🔄 Switch to front camera';
     const lb = lightView(s, 'back', this.cam.cameraId, () => this.render()), lf = lightView(s, 'front', this.cam.cameraId, () => this.render());
     const bb = ctl.querySelector('[data-c=back]'), fb = ctl.querySelector('[data-c=front]');
