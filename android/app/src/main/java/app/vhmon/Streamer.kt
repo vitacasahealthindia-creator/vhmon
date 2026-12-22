@@ -101,6 +101,8 @@ class Streamer(private val ctx: Context, private var device: Device, private val
     private val previews = mutableSetOf<VideoSink>()
     private var streaming = false
     private var startedBy: String? = null // "phone" | "remote"
+    // What the viewer chose (camera, quality, zoom, lights, on/off) survives app restarts and reboots.
+    private val view by lazy { ctx.getSharedPreferences("vhmon-view", Context.MODE_PRIVATE) }
     private var back = true
     // Lights from the web: back LED, and front (front LED if the phone has one, else the screen as a light).
     private var backLight = false
@@ -152,10 +154,14 @@ class Streamer(private val ctx: Context, private var device: Device, private val
                 .setVideoDecoderFactory(DefaultVideoDecoderFactory(egl.eglBaseContext))
                 .createPeerConnectionFactory()
             applySettings(device.settings)
+            loadView()
             Alarms.rescheduleAll(ctx)
             runCatching { cm.registerTorchCallback(torchCb, null) }
             ScreenLight.onLit = { lit -> post { if (screenLit != lit) { screenLit = lit; Log.i(TAG, "screen light lit=$lit"); sendState() } } }
             statusTask = exec.scheduleWithFixedDelay({ reportHealth(); applyWatch(); if (watching) watcher.tick() }, 5, 60, TimeUnit.SECONDS)
+            if (backLight || frontLight) applyLights()
+            // The camera was on when the app last stopped (and not switched off from the web): turn it back on.
+            if (view.getBoolean("camOn", false) && !watcher.shouldWatch()) startMedia("remote")
             sendState()
             connectWs()
         } catch (t: Throwable) {
@@ -195,6 +201,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
             if (watching || watcher.shouldWatch()) { watchPaused = true; applyWatch() }
             stopMedia()
         }
+        saveCamWanted(on && streaming && startedBy != "watch"); saveView()
         sendState()
     }
 
@@ -249,7 +256,8 @@ class Streamer(private val ctx: Context, private var device: Device, private val
             val cam = TorchCamera(ctx, back, lightFor(back),
                 onError = { msg -> post { Log.w(TAG, msg); setStatus(msg, Kind.BAD); stopMedia() } },
                 onTorchActual = { lit -> post { lightActual = lit; sendState() } },
-                onOpened = { post { sendState() } })
+                onOpened = { post { camera?.let { view.edit().putFloat("maxZoom", it.maxZoom).apply() }; sendState() } },
+                zoom = savedZoom(back))
             camera = cam
             cam.initialize(helper, ctx, src.capturerObserver)
             val (w, h) = size(quality)
@@ -294,7 +302,8 @@ class Streamer(private val ctx: Context, private var device: Device, private val
 
     private fun flip() {
         back = !back
-        camera?.flip(lightFor(back))
+        camera?.flip(lightFor(back), savedZoom(back))
+        saveView()
         sendState()
         // The side that just closed can now use its LED in torch mode again.
         exec.schedule({ if (!stopped) applyLights() }, 1200, TimeUnit.MILLISECONDS)
@@ -318,6 +327,27 @@ class Streamer(private val ctx: Context, private var device: Device, private val
         streaming && back == isBack -> lightActual == true
         else -> torchOn[id] == true
     }
+    // What this phone allows, learned the first time it tries (and remembered): can an LED light while the camera on
+    // the OTHER side streams? Galaxy S9+: no back LED while the front camera is open (MAX_CAMERAS_IN_USE).
+    // null = not tried yet. The web uses it to offer "switch to the back camera" instead of a light that won't come on.
+    private fun zoomKey(isBack: Boolean) = if (isBack) "zoomBack" else "zoomFront"
+    private fun savedZoom(isBack: Boolean) = view.getFloat(zoomKey(isBack), 1f)
+    private fun saveView() = view.edit()
+        .putBoolean("back", back).putString("quality", quality)
+        .putBoolean("backLight", backLight).putBoolean("frontLight", frontLight)
+        .putBoolean("watchPaused", watchPaused).apply()
+    private fun saveCamWanted(on: Boolean) = view.edit().putBoolean("camOn", on).apply()
+    private fun loadView() {
+        back = view.getBoolean("back", true)
+        quality = view.getString("quality", "480p").takeIf { it == "480p" || it == "720p" } ?: "480p"
+        backLight = view.getBoolean("backLight", false)
+        frontLight = view.getBoolean("frontLight", false)
+        watchPaused = view.getBoolean("watchPaused", false)
+    }
+
+    private val caps by lazy { ctx.getSharedPreferences("vhmon-lightcaps", Context.MODE_PRIVATE) }
+    private fun capOf(key: String): Boolean? = if (caps.contains(key)) caps.getBoolean(key, true) else null
+    private fun learnCap(key: String, ok: Boolean) { if (capOf(key) != ok) { caps.edit().putBoolean(key, ok).apply(); Log.i(TAG, "light capability $key=$ok") } }
     private fun backLit() = ledLit(ledBack, true)
     private fun frontLit() = if (ledFront != null) ledLit(ledFront, false) else screenLit
     private val ledBack by lazy { ledFacing(CameraMetadata.LENS_FACING_BACK) }
@@ -342,24 +372,40 @@ class Streamer(private val ctx: Context, private var device: Device, private val
         camera?.setTorch(lightFor(back))
         // If the phone refuses a light (e.g. Galaxy S9+: no back LED while the front camera streams), don't pretend
         // it's on: switch the request off and tell the web why.
-        if (open != true && !setLed(ledBack, backLight) && backLight) { backLight = false; lightError = if (open == false) "back-busy" else "back-failed" }
-        if (open != false && ledFront != null && !setLed(ledFront, frontLight) && frontLight) { frontLight = false; lightError = if (open == true) "front-busy" else "front-failed" }
+        if (open != true) {
+            val ok = setLed(ledBack, backLight)
+            if (backLight && open == false && ledBack != null) learnCap("backWithFrontCam", ok)
+            if (!ok && backLight) { backLight = false; lightError = if (open == false) "back-busy" else "back-failed" }
+        }
+        if (open != false && ledFront != null) {
+            val ok = setLed(ledFront, frontLight)
+            if (frontLight && open == true) learnCap("frontWithBackCam", ok)
+            if (!ok && frontLight) { frontLight = false; lightError = if (open == true) "front-busy" else "front-failed" }
+        }
         if (ledFront == null && ScreenLight.on != frontLight) ScreenLight.set(ctx, frontLight)
     }
 
     private fun setLight(isBack: Boolean, on: Boolean) {
         lightError = null
         if (isBack) backLight = on else frontLight = on
+        saveView()
         applyLights()
         sendState()
     }
 
     private fun setQuality(q: String) {
         quality = q
+        saveView()
         val (w, h) = size(q)
         camera?.changeCaptureFormat(w, h, 15)
         peers.values.forEach { capVideoBitrate(it.pc) }
         sendState()
+    }
+
+    private fun setZoom(z: Float) {
+        val cam = camera
+        if (cam == null) { view.edit().putFloat(zoomKey(back), z.coerceIn(1f, view.getFloat("maxZoom", 8f))).apply(); sendState(); return }
+        cam.setZoom(z) { post { view.edit().putFloat(zoomKey(cam.back), cam.zoom).apply(); sendState() } }
     }
 
     private fun size(q: String) = if (q == "720p") 1280 to 720 else 640 to 480
@@ -368,7 +414,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
         autoOff?.cancel(false); autoOff = null
         if (!streaming || startedBy != "remote" || watching || viewersWaiting.isNotEmpty()) return
         autoOff = exec.schedule({
-            if (streaming && startedBy == "remote" && !watching && viewersWaiting.isEmpty()) { Log.i(TAG, "auto-off: nobody watching"); stopMedia() }
+            if (streaming && startedBy == "remote" && !watching && viewersWaiting.isEmpty()) { Log.i(TAG, "auto-off: nobody watching"); saveCamWanted(false); stopMedia() }
         }, AUTO_OFF_MS, TimeUnit.MILLISECONDS)
     }
 
@@ -413,7 +459,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
             "vibrate" -> actions.vibrate()
             "volume" -> { (value as? Number)?.let { actions.volume = it.toInt() }; sendState() }
             "quality" -> if (value == "480p" || value == "720p") setQuality(value as String)
-            "zoom" -> (value as? Number)?.let { z -> camera?.setZoom(z.toFloat()) { post { sendState() } } }
+            "zoom" -> (value as? Number)?.let { z -> setZoom(z.toFloat()) }
             "alarm-add" -> (value as? JSONObject)?.let { Alarms.add(ctx, it.optString("time"), it.optString("label"), it.optBoolean("daily"), it.optString("mode", "speak"), it.optString("lang").ifEmpty { null }); sendState() }
             "say" -> (value as? JSONObject)?.let { v ->
                 v.optString("text").trim().takeIf { it.isNotEmpty() }?.let {
@@ -437,11 +483,13 @@ class Streamer(private val ctx: Context, private var device: Device, private val
         .put("streaming", streaming).put("fullControl", device.fullControl)
         .put("torch", backLight).put("hasTorch", ledBack != null).put("frontLight", frontLight).put("frontLed", ledFront != null)
         .put("backLit", backLit()).put("frontLit", frontLit())
+        .put("backWithFrontCam", capOf("backWithFrontCam") ?: JSONObject.NULL)
+        .put("frontWithBackCam", if (ledFront == null) true else (capOf("frontWithBackCam") ?: JSONObject.NULL)) // the screen light always works
         .put("openSide", if (streaming) (if (back) "back" else "front") else JSONObject.NULL)
         .put("lightActual", lightActual ?: JSONObject.NULL).put("lightError", lightError ?: JSONObject.NULL)
         .put("ringing", actions.ringing)
         .put("facing", if (back) "back" else "front").put("volume", actions.volume)
-        .put("quality", quality).put("zoom", camera?.zoom?.toDouble() ?: 1.0).put("maxZoom", camera?.maxZoom?.toDouble() ?: 1.0).put("startedBy", startedBy ?: JSONObject.NULL)
+        .put("quality", quality).put("zoom", (camera?.zoom ?: savedZoom(back)).toDouble()).put("maxZoom", (camera?.maxZoom ?: view.getFloat("maxZoom", 1f)).toDouble()).put("startedBy", startedBy ?: JSONObject.NULL)
         .put("name", device.name).put("personaIcon", device.personaIcon).put("personaName", device.personaName)
         .put("alarms", Alarms.toJson(ctx)).put("canAlarm", true).put("tz", java.util.TimeZone.getDefault().id)
         .put("voices", org.json.JSONArray(announcer.voices))
@@ -530,7 +578,13 @@ class Streamer(private val ctx: Context, private var device: Device, private val
         device = device.copy(name = m.optString("name", device.name), personaIcon = persona.optString("icon", device.personaIcon),
             personaName = persona.optString("name", device.personaName), settings = settings).also { it.save(ctx) }
         applySettings(settings)
-        m.optJSONObject("policy")?.let { watcher.setPolicy(it); watchPaused = false; applyWatch() } // saving a policy resumes watching
+        m.optJSONObject("policy")?.let {
+            watcher.setPolicy(it)
+            // Saving a changed policy resumes watching; the same policy sent again on reconnect keeps a pause.
+            val p = it.toString()
+            if (p != view.getString("policy", null)) { view.edit().putString("policy", p).apply(); if (watchPaused) { watchPaused = false; saveView() } }
+            applyWatch()
+        }
         sendState()
     }
 
@@ -677,7 +731,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
             if (hotStop) {
                 hotStop = false
                 Log.i(TAG, "cooled to ${tempC}°C")
-                if (hotWasWatching) { watchPaused = false; applyWatch() } // keep watching the patient
+                if (hotWasWatching) { watchPaused = false; saveView(); applyWatch() } // keep watching the patient
                 sendState()
             }
         }

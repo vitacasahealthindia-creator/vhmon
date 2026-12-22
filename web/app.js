@@ -192,27 +192,27 @@ function makeTile(c) {
   const li = document.createElement('li');
   li.className = 'tile';
   li.innerHTML = `<div class="tile-top"><span class="side-label"></span><button class="alert-badge" hidden title="Open alerts"></button></div>
-    <div class="thumb" role="link" tabindex="0">
+    <div class="tile-media"><div class="thumb" role="link" tabindex="0">
       <video muted playsinline autoplay></video><span class="big"></span>
       <button class="play" title="Turn the camera on here">▶</button>
-      <span class="chip tl"></span><div class="chips-tr"><span class="chip bat" hidden></span></div>
-      <div class="tile-ctl play-bar" hidden>
-        <button data-c="playstop" title="Stop the camera">⏹</button>
-      </div>
-      <div class="tile-ctl gear-bar" hidden>
-        <button data-c="gear" title="Camera settings" aria-haspopup="menu">⚙</button>
-      </div>
+      <span class="chip tl"></span><div class="chips-tr"><span class="chip rec-chip" hidden></span><span class="chip bat" hidden></span></div>
+    </div>
+    <div class="tile-ctl tile-bar" hidden>
+      <button data-c="playstop" title="Stop the camera">⏹</button>
+      <button data-c="rec" class="rec-btn" title="Record"><span class="dot"></span></button>
+      <button data-c="talk" class="talk-btn" title="Talk (two-way: you hear them, they hear you)"></button>
+      <button data-c="rotate" title="Rotate the picture 90°">⟳</button>
+      <button data-c="sound" title="Sound">🔇</button>
+      <button data-c="full" title="Full screen">⛶</button>
+      <span class="grow"></span>
+      <button data-c="gear" title="Camera settings" aria-haspopup="menu">⚙</button>
       <div class="tile-ctl gear-pop" role="menu" hidden>
         <button data-c="flip" role="menuitem">🔄 Switch to front camera</button>
         <div class="gear-row">🔍 Zoom <span class="zoom-ctl"><button data-c="zoom-out" title="Zoom out">−</button><span class="zoom-val">1×</span><button data-c="zoom-in" title="Zoom in">+</button></span></div>
         <button data-c="back" role="menuitem">🔦 Back light</button>
         <button data-c="front" role="menuitem">💡 Front light</button>
       </div>
-      <div class="tile-ctl right" hidden>
-        <button data-c="rotate" title="Turn the picture 90°">⟳</button>
-        <button data-c="sound" title="Sound">🔇</button>
-        <button data-c="full" title="Full screen">⛶</button>
-      </div>
+    </div>
     </div>
     <div class="meta"><span class="avatar"></span><div class="info"><b></b><small class="l1"></small><small class="l2"></small></div>
       <button class="dots" aria-label="Device menu" title="Configure this device">⋮</button></div>`;
@@ -239,9 +239,11 @@ function makeTile(c) {
       const z = nextZoom(st, c2 === 'zoom-in' ? 1 : -1); t.live.command('zoom', z);
       if (t.live.state) { t.live.state.zoom = z; t.live.render(); }
     }
+    if (c2 === 'rec') t.live.rec.toggle();
+    if (c2 === 'talk') t.live.toggleTalk();
     if (c2 === 'rotate') rotateCamera(t.cam);
     if (c2 === 'sound') { t.live.video.muted = !t.live.video.muted; t.live.video.play().catch(() => {}); t.live.render(); }
-    if (c2 === 'full') toggleFullscreen(thumb, t.live.video);
+    if (c2 === 'full') toggleFullscreen(li.querySelector('.tile-media'), t.live.video);
   }; });
   li.querySelector('.tile-top .alert-badge').onclick = (e) => { e.stopPropagation(); openAlertsPopup(t.cam); };
   li.querySelector('.dots').onclick = (e) => { e.stopPropagation(); openMenu(e.currentTarget, t.cam); };
@@ -268,7 +270,8 @@ function fillTile(t) {
 class TileLive {
   constructor(cam, li) {
     Object.assign(this, { cam, li, video: li.querySelector('video'), ws: null, pc: null, state: null, online: cam.online,
-      closed: false, retry: 0, starting: false, connected: false, turningOn: false, battery: null });
+      closed: false, retry: 0, starting: false, connected: false, turningOn: false, battery: null, audioSender: null, mic: null });
+    this.rec = makeRecorder(() => this.video.srcObject, () => this.cam.name, () => this.render());
     if (cam.paired) this.connect();
   }
   isLive() { return this.online && (this.state ? this.state.streaming : true); }
@@ -307,7 +310,7 @@ class TileLive {
     if (this.closed || !this.isLive() || this.pc) return;
     const pc = (this.pc = new RTCPeerConnection({ iceServers }));
     pc.addTransceiver('video', { direction: 'recvonly' });
-    pc.addTransceiver('audio', { direction: 'recvonly' }); // tiles are muted; sound and Talk are on the device page
+    this.audioSender = pc.addTransceiver('audio', { direction: 'sendrecv' }).sender; // two-way talk from the tile
     const stream = new MediaStream();
     pc.ontrack = (e) => { stream.addTrack(e.track); this.video.srcObject = stream; };
     pc.onicecandidate = (e) => e.candidate && this.ws?.send(JSON.stringify({ type: 'signal', data: { candidate: e.candidate } }));
@@ -320,10 +323,23 @@ class TileLive {
     await pc.setLocalDescription(await pc.createOffer());
     this.ws.send(JSON.stringify({ type: 'signal', data: { sdp: pc.localDescription } }));
   }
-  teardown() { this.pc?.close(); this.pc = null; this.connected = false; this.video.srcObject = null; }
+  teardown() { this.rec.stop(); this.stopTalk(); this.pc?.close(); this.pc = null; this.connected = false; this.video.srcObject = null; }
+  async toggleTalk() {
+    if (this.mic) return this.stopTalk();
+    if (!this.pc || !this.audioSender) return;
+    const m = await getMic(); if (!m) return;
+    this.mic = m; await this.audioSender.replaceTrack(m).catch(() => {});
+    this.video.muted = false; this.video.play().catch(() => {}); // two-way: hear the room too
+    this.render();
+  }
+  stopTalk() {
+    if (!this.mic) return;
+    this.audioSender?.replaceTrack(null).catch(() => {}); this.mic.stop(); this.mic = null;
+    if (!this.closed) this.render();
+  }
   command(name, value) { this.ws?.readyState === 1 && this.ws.send(JSON.stringify({ type: 'command', name, value })); }
   turnOn() { if (!this.online) return; this.turningOn = true; this.command('camera', true); this.render(); }
-  close() { this.closed = true; this.teardown(); this.ws?.close(); this.ws = null; }
+  close() { this.teardown(); this.closed = true; this.ws?.close(); this.ws = null; }
   render() {
     const li = this.li, s = this.state || {}, live = this.isLive(), paired = this.cam.paired;
     const status = !paired ? ['NOT PAIRED', 'off'] : !this.online ? ['OFFLINE', 'off']
@@ -334,16 +350,20 @@ class TileLive {
     li.querySelector('.side-label').textContent = live ? `You're seeing the ${s.facing === 'front' ? 'front' : 'back'} camera` : '';
     li.classList.toggle('is-live', live && this.connected);
     li.querySelector('.play').hidden = !paired || !this.online || live || this.turningOn;
-    li.querySelector('.gear-bar').hidden = !paired || !this.online;
-    // Bottom left: ⏹ stop while the camera is on, ▶ resume while it's off.
+    // One line under the video: ⏹/▶, ● record, talk, ⟳, sound, ⛶ … ⚙
     const ps = li.querySelector('[data-c=playstop]');
-    li.querySelector('.play-bar').hidden = !paired || !this.online;
+    li.querySelector('.tile-bar').hidden = !paired || !this.online;
     ps.textContent = live || this.turningOn ? '⏹' : '▶';
     ps.title = live || this.turningOn ? (s.watching ? 'Stop the camera (pauses watching)' : 'Stop the camera') : (s.watchPaused ? 'Resume (camera on, watching again)' : 'Turn the camera on');
-    li.querySelector('.tile-ctl.right').hidden = !live || !this.connected;
+    const media = live && this.connected;
+    const rb = li.querySelector('[data-c=rec]'), tb = li.querySelector('[data-c=talk]');
+    rb.hidden = !media && !this.rec.on; tb.hidden = !media;
+    ['rotate', 'sound', 'full'].forEach((k) => { li.querySelector(`[data-c=${k}]`).hidden = !media; });
+    renderRecBtn(rb, this.rec); renderTalkBtn(tb, !!this.mic);
+    Object.assign(li.querySelector('.rec-chip'), { hidden: !this.rec.on, textContent: `● ${this.rec.elapsed()}` });
     if (!paired || !this.online) li.querySelector('.gear-pop').hidden = true;
-    li.querySelector('[data-c=sound]').textContent = this.video.muted ? '🔇' : '🔊';
-    li.querySelector('[data-c=full]').textContent = isFullscreen(li.querySelector('.thumb')) ? '🗗' : '⛶';
+    Object.assign(li.querySelector('[data-c=sound]'), { textContent: this.video.muted ? '🔇' : '🔊', title: this.video.muted ? 'Sound is off — click to hear' : 'Sound on — click to mute' });
+    li.querySelector('[data-c=full]').textContent = isFullscreen(li.querySelector('.tile-media')) ? '🗗' : '⛶';
     const ctl = li.querySelector('.gear-pop');
     const flip = ctl.querySelector('[data-c=flip]');
     flip.disabled = !live;
@@ -351,11 +371,11 @@ class TileLive {
     const lb = lightView(s, 'back', this.cam.cameraId, () => this.render()), lf = lightView(s, 'front', this.cam.cameraId, () => this.render());
     const bb = ctl.querySelector('[data-c=back]'), fb = ctl.querySelector('[data-c=front]');
     renderZoom(s, live, ctl.querySelector('[data-c=zoom-out]'), ctl.querySelector('[data-c=zoom-in]'), ctl.querySelector('.zoom-val'));
-    bb.textContent = lightLabel('🔦 Back light', lb); fb.textContent = lightLabel('💡 Front light', lf);
+    bb.textContent = lightLabel('🔦 Back light', lb, 'back'); fb.textContent = lightLabel('💡 Front light', lf, 'front');
     bb.classList.toggle('active', lb.lit); bb.classList.toggle('pending', lb.pending); bb.classList.toggle('warn', lb.failed);
     bb.disabled = s.hasTorch === false;
     fb.classList.toggle('active', lf.lit); fb.classList.toggle('pending', lf.pending); fb.classList.toggle('warn', lf.failed);
-    bb.title = lb.lit ? 'Back light is on' : lb.failed ? notLitMsg('back', s) : 'Back light';
+    bb.title = lb.needsFlip ? 'This phone can\'t use its back light with the front camera: tap to switch to the back camera with the light on' : lb.lit ? 'Back light is on' : lb.failed ? notLitMsg('back', s) : 'Back light';
     fb.title = lf.lit ? 'Front light is on' : lf.failed ? notLitMsg('front', s) : s.frontLed ? 'Front light' : 'Front light (phone screen)';
     ctl.title = lightProblem(s);
     updatePlayAll();
@@ -513,20 +533,21 @@ function openLive(cam) {
 }
 
 // ---------- Resize the live video: drag its right edge, bottom edge or corner (remembered per camera) ----------
-const stageEl = $('video').parentElement;
+const stageEl = $('video').parentElement, viewerEl = $('viewer');
 let liveSize = null;
 const sizeKey = () => current && `vhmon-size:${current.cameraId}`;
 function savedStageSize() { try { return JSON.parse(localStorage.getItem(sizeKey()) || 'null'); } catch { return null; } }
 function applyStageSize(sz) {
   liveSize = sz;
-  const st = stageEl.style;
-  if (!sz) { Object.assign(st, { width: '', height: '', aspectRatio: '', marginLeft: '' }); return; }
-  const host = stageEl.parentElement, cs = getComputedStyle(host);
+  const st = stageEl.style, vs = viewerEl.style;
+  if (!sz) { Object.assign(st, { height: '', aspectRatio: '' }); Object.assign(vs, { width: '', marginLeft: '' }); return; }
+  const host = viewerEl.parentElement, cs = getComputedStyle(host);
   const inner = host.clientWidth - parseFloat(cs.paddingLeft) - parseFloat(cs.paddingRight);
   const w = Math.round(Math.min(Math.max(240, sz.w), document.documentElement.clientWidth - 16));
   const h = Math.round(Math.min(Math.max(150, sz.h), window.innerHeight * 1.5));
   // Wider than the page column: grow evenly to both sides (stays centred).
-  Object.assign(st, { width: `${w}px`, height: `${h}px`, aspectRatio: 'auto', marginLeft: `${Math.round((inner - w) / 2)}px` });
+  Object.assign(st, { height: `${h}px`, aspectRatio: 'auto' });
+  Object.assign(vs, { width: `${w}px`, marginLeft: `${Math.round((inner - w) / 2)}px` });
 }
 window.addEventListener('resize', () => { if (liveSize) applyStageSize(liveSize); });
 stageEl.querySelectorAll('.grip').forEach((g) => {
@@ -670,6 +691,12 @@ function applyState() {
   else if (!streaming) { teardownPeer(); setState('Camera off'); }
   else if (!pc) startPeer();
   $('offPanel').hidden = !camOnline || streaming;
+  // The line under the video: ⏹ while on, ▶ while off (remote control); record/talk/rotate/sound/full only while live.
+  $('stageBar').hidden = !camOnline;
+  $('stageStop').hidden = !remote;
+  $('stageStop').textContent = streaming ? '⏹' : '▶';
+  $('stageStop').title = streaming ? (s?.watching ? 'Stop the camera (pauses watching)' : 'Stop the camera') : (s?.watchPaused ? 'Resume (camera on, watching again)' : 'Turn the camera on');
+  ['recBtn', 'talkBtn', 'rotateBtn', 'soundBtn', 'fullBtn'].forEach((id) => { $(id).hidden = !streaming && !(id === 'recBtn' && liveRec.on); });
   $('camOnBtn').hidden = !remote; $('camOnBtn').disabled = false;
   $('offHint').textContent = s?.hotStop ? '🔥 The phone got too hot (45°C+) and turned its camera off to cool down. You can turn it back on; watching resumes by itself once it cools to 40°C.'
     : s?.watchPaused ? '👁 Watching is paused. Turning the camera on resumes it.' : remote ? '' : 'Start it on the phone, or allow remote control in vhmon.';
@@ -684,9 +711,10 @@ function applyState() {
   $('torchBtn').title = s.hasTorch ? '' : 'This phone has no flashlight on this camera';
   const lb = lightView(s, 'back', current.cameraId, applyState), lf = lightView(s, 'front', current.cameraId, applyState);
   $('torchBtn').classList.toggle('active', lb.lit); $('torchBtn').classList.toggle('warn', lb.failed);
-  $('torchBtn').textContent = lightLabel('🔦 Back light', lb);
+  $('torchBtn').textContent = lightLabel('🔦 Back light', lb, 'back');
+  $('torchBtn').title = lb.needsFlip ? 'This phone can\'t use its back light while the front camera is on. Tap to switch to the back camera and turn the back light on.' : $('torchBtn').title;
   $('frontLightBtn').classList.toggle('active', lf.lit); $('frontLightBtn').classList.toggle('warn', lf.failed);
-  $('frontLightBtn').textContent = lightLabel('💡 Front light', lf);
+  $('frontLightBtn').textContent = lightLabel('💡 Front light', lf, 'front');
   $('frontLightBtn').title = s.frontLed ? 'Front LED' : 'No front LED: the phone screen becomes a white light';
   const lightWarn = lightProblem(s) || (lb.failed ? notLitMsg('back', s) : lf.failed ? notLitMsg('front', s) : '');
   if (lightWarn) $('remoteMsg').textContent = lightWarn;
@@ -781,6 +809,10 @@ function lightView(s, which, camId, rerender) {
   const litField = which === 'back' ? s.backLit : s.frontLit;
   const lit = litField == null ? asked : litField;
   const key = `${camId}:${which}`;
+  // This phone can't light this side's LED while the other camera streams (it learned that): offer to switch camera.
+  const needsFlip = !lit && !!s.streaming && s.openSide === (which === 'back' ? 'front' : 'back')
+    && (which === 'back' ? s.backWithFrontCam : s.frontWithBackCam) === false;
+  if (needsFlip) { askedAt.delete(key); return { asked, lit, pending: false, failed: false, needsFlip }; }
   if (!asked || lit) { askedAt.delete(key); return { asked, lit, pending: false, failed: false }; }
   if (!askedAt.has(key)) { askedAt.set(key, Date.now()); setTimeout(rerender, 4500); }
   const failed = Date.now() - askedAt.get(key) > 4000;
@@ -799,7 +831,8 @@ function renderZoom(s, on, out, inn, val) {
   out.disabled = !on || cur <= 1.01; inn.disabled = !on || cur >= max - 0.01;
   val.title = max > 1 ? `Up to ${Math.round(max * 10) / 10}× on this camera` : 'This camera has no zoom';
 }
-const lightLabel = (name, v) => `${name}: ${v.lit ? 'on' : v.pending ? 'turning on…' : v.failed ? 'not lit ⚠' : 'off'}`;
+const lightLabel = (name, v, which) => v.needsFlip ? `${name} → switch to ${which} camera`
+  : `${name}: ${v.lit ? 'on' : v.pending ? 'turning on…' : v.failed ? 'not lit ⚠' : 'off'}`;
 const notLitMsg = (which, s) => which === 'back'
   ? '⚠ The back light didn\'t come on.' + (s.openSide === 'front' ? ' This phone may not allow it while the front camera is on: switch to the back camera.' : '')
   : s.frontLed ? '⚠ The front light didn\'t come on.'
@@ -847,6 +880,7 @@ document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeGearM
 // Toggle by what is really lit: not lit → (try to) turn on; lit → off. A stuck "asked" request is cleared first.
 function toggleLight(send, s, which, camId) {
   const v = lightView(s || {}, which, camId, () => {}), name = which === 'back' ? 'torch' : 'frontLight';
+  if (v.needsFlip) { send('flip'); return send(name, true); } // the phone handles them in order: camera, then light
   if (v.lit) return send(name, false);
   if (v.asked) { askedAt.delete(`${camId}:${which}`); send(name, false); return setTimeout(() => send(name, true), 400); }
   send(name, true);
@@ -951,72 +985,101 @@ function watchStats(p) {
   tick();
 }
 
+function renderSound() {
+  const m = $('video').muted;
+  Object.assign($('soundBtn'), { textContent: m ? '🔇' : '🔊', title: m ? 'Sound is off — click to hear the room' : 'Sound on — click to mute' });
+}
 // Sound: browsers only autoplay muted video, so the viewer taps once to hear the room.
 $('soundBtn').onclick = () => {
   const v = $('video'); v.muted = !v.muted; v.play();
-  $('soundBtn').textContent = v.muted ? '🔇 Tap for sound' : '🔊 Sound on';
+  renderSound();
 };
 
 // Full screen on the stage (not the bare video) so a rotated picture stays rotated.
-$('fullBtn').onclick = () => toggleFullscreen($('video').parentElement, $('video'));
+$('fullBtn').onclick = () => toggleFullscreen($('viewer'), $('video'));
+const syncFull = () => { $('fullBtn').textContent = isFullscreen($('viewer')) ? '🗗' : '⛶'; };
+document.addEventListener('fullscreenchange', syncFull); document.addEventListener('webkitfullscreenchange', syncFull);
 $('rotateBtn').onclick = () => current && rotateCamera(current);
 
-// ---------- Talk-back ----------
-async function startTalk() {
-  if (!pc) return;
+// ---------- Talk-back (two-way) ----------
+const TALK_SVG = '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">'
+  + '<path d="M3 5h11a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1H8l-3 3v-3H3a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1z"/>'
+  + '<path d="M18 9h3a1 1 0 0 1 1 1v6a1 1 0 0 1-1 1h-1v3l-3-3h-6a1 1 0 0 1-1-1v-1"/></svg>';
+async function getMic() {
   try {
     const s = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
-    micTrack = s.getAudioTracks()[0];
-    await audioSender.replaceTrack(micTrack);
-    $('talkBtn').classList.add('on'); $('talkBtn').textContent = '🎙️ Stop talking';
-  } catch { alert('Microphone permission is needed to talk.'); }
+    return s.getAudioTracks()[0];
+  } catch { alert('Microphone permission is needed to talk.'); return null; }
+}
+function renderTalkBtn(b, on) {
+  if (!b.firstChild) b.innerHTML = TALK_SVG;
+  b.classList.toggle('talking', on);
+  b.title = on ? 'Talking (two-way) — click to stop' : 'Talk (two-way: you hear them, they hear you)';
+  b.setAttribute('aria-label', on ? 'Stop talking' : 'Talk');
+}
+async function startTalk() {
+  if (!pc) return;
+  const m = await getMic(); if (!m) return;
+  micTrack = m;
+  await audioSender.replaceTrack(micTrack).catch(() => {});
+  const v = $('video'); v.muted = false; v.play().catch(() => {}); // two-way: hear the room too
+  renderSound();
+  renderTalkBtn($('talkBtn'), true);
 }
 function stopTalk() {
   audioSender?.replaceTrack(null).catch(() => {});
   micTrack?.stop(); micTrack = null;
-  $('talkBtn').classList.remove('on'); $('talkBtn').textContent = '🎙️ Talk';
+  renderTalkBtn($('talkBtn'), false);
 }
+renderTalkBtn($('talkBtn'), false);
 $('talkBtn').onclick = () => (micTrack ? stopTalk() : startTalk());
+$('stageStop').onclick = () => (isStreaming() ? command('camera', false) : $('camOnBtn').click());
 
 // ---------- Recording (in this browser only) ----------
-let rec, chunks = [], recStart, recTimer;
+const recorders = new Set();
 const pickMime = () => ['video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4;codecs=avc1,mp4a', 'video/mp4']
   .find((m) => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || '';
-
-function startRecording() {
-  const stream = $('video').srcObject;
-  if (!stream || !stream.getVideoTracks().length) return alert('Wait until the video is live.');
-  const mimeType = pickMime();
-  rec = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
-  chunks = [];
-  rec.ondataavailable = (e) => e.data.size && chunks.push(e.data);
-  rec.onstop = saveRecording;
-  rec.start(1000);
-  recStart = Date.now();
-  $('recBadge').hidden = false; $('recBtn').classList.add('on'); $('recBtn').textContent = '⏹ Stop';
-  recTimer = setInterval(() => {
-    const s = Math.floor((Date.now() - recStart) / 1000);
-    $('recTime').textContent = `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`;
-  }, 500);
+/** One-click recorder for a video stream; the file is saved to this device when it stops. */
+function makeRecorder(getStream, getName, onChange) {
+  let mr = null, chunks = [], started = 0, timer = null;
+  const r = {
+    get on() { return !!mr; },
+    elapsed() { const s = mr ? Math.floor((Date.now() - started) / 1000) : 0; return `${String(Math.floor(s / 60)).padStart(2, '0')}:${String(s % 60).padStart(2, '0')}`; },
+    start() {
+      const stream = getStream();
+      if (!stream || !stream.getVideoTracks().length) return alert('Wait until the video is live.');
+      const mimeType = pickMime();
+      const m = (mr = new MediaRecorder(stream, mimeType ? { mimeType } : undefined));
+      chunks = [];
+      m.ondataavailable = (e) => e.data.size && chunks.push(e.data);
+      m.onstop = () => {
+        const type = m.mimeType || 'video/webm', blob = new Blob(chunks, { type });
+        chunks = []; if (mr === m) mr = null; recorders.delete(r); clearInterval(timer); onChange();
+        if (!blob.size) return;
+        const ext = type.includes('mp4') ? 'mp4' : 'webm', ts = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
+        const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `${getName() || 'monitor'}-${ts}.${ext}` });
+        document.body.append(a); a.click(); a.remove();
+        setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+      };
+      m.start(1000); started = Date.now(); recorders.add(r);
+      timer = setInterval(onChange, 500); onChange();
+    },
+    stop() { if (mr && mr.state !== 'inactive') mr.stop(); },
+    toggle() { mr ? r.stop() : r.start(); },
+  };
+  return r;
 }
-function stopRecording() {
-  if (rec && rec.state !== 'inactive') rec.stop();
-  clearInterval(recTimer);
-  $('recBadge').hidden = true; $('recBtn').classList.remove('on'); $('recBtn').textContent = '⏺ Record';
+function renderRecBtn(b, r) {
+  b.classList.toggle('recording', r.on);
+  b.title = r.on ? `Recording ${r.elapsed()} — click to stop and save` : 'Record';
+  b.setAttribute('aria-label', r.on ? 'Stop recording' : 'Record');
 }
-function saveRecording() {
-  const type = rec.mimeType || 'video/webm';
-  const blob = new Blob(chunks, { type });
-  chunks = []; rec = null;
-  if (!blob.size) return;
-  const ext = type.includes('mp4') ? 'mp4' : 'webm';
-  const ts = new Date().toISOString().replace(/[:T]/g, '-').slice(0, 19);
-  const a = Object.assign(document.createElement('a'), { href: URL.createObjectURL(blob), download: `${current?.name || 'monitor'}-${ts}.${ext}` });
-  document.body.append(a); a.click(); a.remove();
-  setTimeout(() => URL.revokeObjectURL(a.href), 60000);
-}
-$('recBtn').onclick = () => (rec ? stopRecording() : startRecording());
-window.addEventListener('beforeunload', (e) => { if (rec) { e.preventDefault(); e.returnValue = ''; } });
+const liveRec = makeRecorder(() => $('video').srcObject, () => current?.name, () => {
+  $('recBadge').hidden = !liveRec.on; $('recTime').textContent = liveRec.elapsed(); renderRecBtn($('recBtn'), liveRec);
+});
+const stopRecording = () => liveRec.stop();
+$('recBtn').onclick = () => liveRec.toggle();
+window.addEventListener('beforeunload', (e) => { if (recorders.size) { e.preventDefault(); e.returnValue = ''; } });
 
 // ---------- Alerts ----------
 let alerts = [];

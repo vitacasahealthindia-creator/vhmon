@@ -452,6 +452,9 @@ function pickState(s) {
     frontLight: b(s.frontLight), frontLed: b(s.frontLed),
     // What the lights really do (phone-reported); null from older vhmon that doesn't say.
     backLit: typeof s.backLit === 'boolean' ? s.backLit : null, frontLit: typeof s.frontLit === 'boolean' ? s.frontLit : null,
+    // Phone limits it has learned: can that LED light while the other side's camera streams? (null = not known yet)
+    backWithFrontCam: typeof s.backWithFrontCam === 'boolean' ? s.backWithFrontCam : null,
+    frontWithBackCam: typeof s.frontWithBackCam === 'boolean' ? s.frontWithBackCam : null,
     openSide: s.openSide === 'back' || s.openSide === 'front' ? s.openSide : null,
     lightActual: typeof s.lightActual === 'boolean' ? s.lightActual : null,
     lightError: typeof s.lightError === 'string' ? s.lightError.slice(0, 160) : null,

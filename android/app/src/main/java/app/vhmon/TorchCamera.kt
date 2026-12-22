@@ -10,11 +10,9 @@ import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CameraMetadata
 import android.hardware.camera2.CaptureRequest
-import android.hardware.display.DisplayManager
 import android.os.Handler
 import android.util.Log
 import android.util.Range
-import android.view.Display
 import android.view.Surface
 import org.webrtc.CapturerObserver
 import org.webrtc.SurfaceTextureHelper
@@ -37,6 +35,8 @@ class TorchCamera(
     private val onTorchActual: (Boolean?) -> Unit = {},
     /** The camera opened (zoom range known). */
     private val onOpened: () -> Unit = {},
+    /** Zoom to start with (remembered by the app). */
+    zoom: Float = 1f,
 ) : VideoCapturer {
     private companion object { const val TAG = "vhmon-cam" }
 
@@ -49,7 +49,7 @@ class TorchCamera(
     @Volatile var torch = torch; private set
     @Volatile var hasTorch = false; private set
     /** Digital zoom (crop of the sensor): 1 = full view, up to [maxZoom]. */
-    @Volatile var zoom = 1f; private set
+    @Volatile var zoom = zoom; private set
     @Volatile var maxZoom = 1f; private set
     private var activeArray: android.graphics.Rect? = null
     private var width = 640; private var height = 480; private var fps = 15
@@ -85,8 +85,8 @@ class TorchCamera(
 
     override fun dispose() { /* nothing beyond stopCapture */ }
 
-    /** Switch to the other camera; [torchOnNewSide] = whether that camera's LED should be on. */
-    fun flip(torchOnNewSide: Boolean) = post { back = !back; torch = torchOnNewSide; zoom = 1f; if (running) { close(); open() } }
+    /** Switch to the other camera; [torchOnNewSide] = whether that camera's LED should be on, [zoomOnNewSide] = its zoom. */
+    fun flip(torchOnNewSide: Boolean, zoomOnNewSide: Float = 1f) = post { back = !back; torch = torchOnNewSide; zoom = zoomOnNewSide; if (running) { close(); open() } }
 
     /** Zoom in/out remotely; [done] runs once the camera uses it. */
     fun setZoom(z: Float, done: () -> Unit = {}) = post { zoom = z.coerceIn(1f, maxZoom); if (running) repeat(); done() }
@@ -211,12 +211,12 @@ class TorchCamera(
         out.release()
     }
 
-    private fun frameRotation(): Int {
-        val display = (ctx.getSystemService(Context.DISPLAY_SERVICE) as DisplayManager).getDisplay(Display.DEFAULT_DISPLAY)
-        var r = when (display?.rotation) { Surface.ROTATION_90 -> 90; Surface.ROTATION_180 -> 180; Surface.ROTATION_270 -> 270; else -> 0 }
-        if (back) r = 360 - r
-        return (sensorOrientation + r) % 360
-    }
+    /**
+     * A camera phone sits still: the picture's orientation must not follow its screen. (Opening the screen light or a
+     * reminder could rotate the display and turn the video with it.) Always as if the phone were upright; viewers
+     * use ⟳ on the web for a phone mounted sideways.
+     */
+    private fun frameRotation(): Int = sensorOrientation % 360
 
     private fun close() {
         helper.stopListening()

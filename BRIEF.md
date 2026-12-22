@@ -32,8 +32,10 @@ v1 turns that phone into a camera that the caregiver can watch live, from anywhe
   YouTube-style grid (16:9 tile, status chip, battery, ⋮ menu per device: watch, alerts & settings, edit, pair a new
   phone, copy link, delete). Tiles play live (muted) by themselves when the device is watching or its camera is
   on; ▶ on a tile turns the camera on and plays it in place; each tile has Front/Back camera, 🔦 back light and 💡 front light
-  (front LED, or the phone's screen as a white light; both lights can be on together), ⏹ stop and ⟳ rotate (90° steps; camera controls — switch camera, 🔍 zoom, lights, quality, stop — sit under a ⚙ on the video, rotate stays outside,
-  saved per device, so a phone can be mounted any way round). `/<handle>/<device>` is the device page (live);
+  (front LED, or the phone's screen as a white light; both lights can be on together), ⏹ stop and ⟳ rotate (90° steps; all buttons sit in one line under the video so nothing covers the picture — ⏹/▶, ● record (one click, saved to the viewer's device), two-way talk, ⟳, sound, ⛶ and ⚙; switch camera, 🔍 zoom, lights, quality sit under ⚙; rotation is
+  saved per device, so a phone can be mounted any way round). Choices stick: the phone remembers camera side, zoom (per side), quality,
+  lights and on/off across app restarts and reboots (a camera stopped from the web stays stopped; one that was on comes back on);
+  rotation is saved in the account and the video size in the browser, so refreshes keep everything. `/<handle>/<device>` is the device page (live);
   `/<handle>/<device>/alerts` holds that device's alerts and all its alert/watch settings (push opens it). `/account` has account details,
   sign out and **delete account** (all data). A bookmarked private link signs in first, then returns to it.
 

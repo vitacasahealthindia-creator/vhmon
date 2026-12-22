@@ -184,6 +184,7 @@
       <span id="liveName"></span>
       <span id="liveState" class="pill">Connecting…</span>
     </div>
+    <div id="viewer" class="viewer">
     <div class="stage">
       <video id="video" playsinline autoplay muted></video>
       <span id="sideChip" class="chip tl side" hidden></span>
@@ -191,7 +192,22 @@
       <div class="grip grip-r" data-g="r" title="Drag to resize · double-click to reset"></div>
       <div class="grip grip-b" data-g="b" title="Drag to resize · double-click to reset"></div>
       <div class="grip grip-c" data-g="c" title="Drag to resize · double-click to reset"></div>
-      <!-- ⚙ on the video: every camera control in one menu -->
+      <div id="recBadge" class="rec" hidden>● REC <span id="recTime">00:00</span></div>
+      <div id="offPanel" class="off-panel" hidden>
+        <p id="offText">Camera is off</p>
+        <button id="camOnBtn" hidden>📷 Turn camera on</button>
+        <p id="offHint" class="muted small"></p>
+      </div>
+    </div>
+    <!-- Every control in one line under the video, so nothing covers the picture. Zoom, lights, quality are under ⚙. -->
+    <div id="stageBar" class="vbar tile-ctl" hidden>
+      <button id="stageStop" title="Stop the camera">⏹</button>
+      <button id="recBtn" class="rec-btn" title="Record"><span class="dot"></span></button>
+      <button id="talkBtn" class="talk-btn" title="Talk (two-way: you hear them, they hear you)"></button>
+      <button id="rotateBtn" title="Rotate: turn the picture 90° (for a phone mounted sideways or upside down)">⟳</button>
+      <button id="soundBtn" title="Sound is off — click to hear the room">🔇</button>
+      <button id="fullBtn" title="Full screen">⛶</button>
+      <span class="grow"></span>
       <button id="gearBtn" class="gear" title="Camera settings" aria-haspopup="menu" hidden>⚙</button>
       <div id="gearMenu" class="gear-menu" role="menu" hidden>
         <button id="flipBtn" role="menuitem">🔄 Switch to front camera</button>
@@ -201,19 +217,7 @@
         <label class="gear-row">🎞 Quality <select id="quality"><option value="480p">480p (less data)</option><option value="720p">720p</option></select></label>
         <button id="camOffBtn" role="menuitem">⏹ Stop camera</button>
       </div>
-      <div id="recBadge" class="rec" hidden>● REC <span id="recTime">00:00</span></div>
-      <button id="soundBtn" class="overlay">🔇 Tap for sound</button>
-      <div id="offPanel" class="off-panel" hidden>
-        <p id="offText">Camera is off</p>
-        <button id="camOnBtn" hidden>📷 Turn camera on</button>
-        <p id="offHint" class="muted small"></p>
-      </div>
     </div>
-    <div class="controls">
-      <button id="talkBtn">🎙️ Talk</button>
-      <button id="recBtn">⏺ Record</button>
-      <button id="rotateBtn" class="ghost" title="Turn the picture 90° (for a phone mounted sideways or upside down)">⟳ Rotate</button>
-      <button id="fullBtn" class="ghost">⛶</button>
     </div>
     <div id="remote" class="remote" hidden>
       <div class="controls wrap">

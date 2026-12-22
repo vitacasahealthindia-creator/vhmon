@@ -107,6 +107,8 @@ closed with 4401).
 - viewer → server: `{type:'command', name, value}` with `camera` true/false, `flip`, `torch` true/false, `ring`
   true/false, `vibrate`, `volume` 0–100, `quality` '480p'/'720p', `zoom` 1–20 (the phone caps it to its camera, max 8×), `say` {text}, `alarm-add`
   {time:'HH:MM' (phone's local time), label: message ≤200, daily, mode:'speak'|'ring', lang}, `alarm-remove` id.
+  The phone keeps facing, zoom (per side), quality, lights, camera on/off and a watch pause in SharedPreferences `vhmon-view`,
+  so they survive app restarts; a watch pause ends only when a *changed* policy arrives (reconnects resend the same one).
   `say` and `alarm-add` take `lang` (e.g. 'hi'): the voice the phone speaks in.
   `state` includes `alarms:[{id, time, label, daily, mode, lang, next}]`, `tz` (the phone's time zone) and
   `voices` (language codes the phone has a text-to-speech voice for). Forwarded to the phone as
