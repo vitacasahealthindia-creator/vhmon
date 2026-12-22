@@ -171,11 +171,12 @@ function makeTile(c) {
       <button class="play" title="Turn the camera on here">▶</button>
       <span class="chip tl"></span><span class="chip tr" hidden></span><span class="chip br" hidden></span>
       <div class="tile-ctl" hidden>
-        <button data-c="flip" title="Flip camera">🔄</button>
+        <button data-c="flip" class="pill-btn" title="Switch to the front camera">Front</button>
         <button data-c="back" title="Back light">🔦</button>
         <button data-c="front" title="Front light">💡</button>
       </div>
       <div class="tile-ctl right" hidden>
+        <button data-c="stop" title="Stop the camera">⏹</button>
         <button data-c="sound" title="Sound">🔇</button>
         <button data-c="full" title="Full screen">⛶</button>
       </div>
@@ -197,6 +198,7 @@ function makeTile(c) {
     if (c2 === 'flip') t.live.command('flip');
     if (c2 === 'back') t.live.command('torch', !st.torch);
     if (c2 === 'front') t.live.command('frontLight', !st.frontLight);
+    if (c2 === 'stop') { t.live.command('camera', false); }
     if (c2 === 'sound') { t.live.video.muted = !t.live.video.muted; t.live.video.play().catch(() => {}); t.live.render(); }
     if (c2 === 'full') toggleFullscreen(thumb, t.live.video);
   }; });
@@ -283,7 +285,7 @@ class TileLive {
     const li = this.li, s = this.state || {}, live = this.isLive(), paired = this.cam.paired;
     const status = !paired ? ['NOT PAIRED', 'off'] : !this.online ? ['OFFLINE', 'off']
       : live ? (this.connected ? ['● LIVE', 'live'] : ['CONNECTING…', 'standby'])
-      : this.turningOn ? ['STARTING…', 'standby'] : ['STANDBY', 'standby'];
+      : this.turningOn ? ['STARTING…', 'standby'] : s.watchPaused ? ['PAUSED', 'standby'] : ['STANDBY', 'standby'];
     const chip = li.querySelector('.chip.tl'); chip.textContent = status[0]; chip.className = `chip tl ${status[1]}`;
     li.classList.toggle('is-live', live && this.connected);
     li.querySelector('.play').hidden = !paired || !this.online || live || this.turningOn;
@@ -292,7 +294,10 @@ class TileLive {
     li.querySelector('[data-c=sound]').textContent = this.video.muted ? '🔇' : '🔊';
     li.querySelector('[data-c=full]').textContent = isFullscreen(li.querySelector('.thumb')) ? '🗗' : '⛶';
     const ctl = li.querySelector('.tile-ctl');
-    ctl.querySelector('[data-c=flip]').disabled = !live;
+    const flip = ctl.querySelector('[data-c=flip]');
+    flip.disabled = !live;
+    flip.textContent = s.facing === 'front' ? 'Back' : 'Front'; // the camera you switch to
+    flip.title = `Switch to the ${flip.textContent.toLowerCase()} camera`;
     ctl.querySelector('[data-c=back]').classList.toggle('active', !!s.torch);
     ctl.querySelector('[data-c=back]').disabled = s.hasTorch === false;
     ctl.querySelector('[data-c=front]').classList.toggle('active', !!s.frontLight);
@@ -515,12 +520,14 @@ function applyState() {
   else if (!pc) startPeer();
   $('offPanel').hidden = !camOnline || streaming;
   $('camOnBtn').hidden = !remote; $('camOnBtn').disabled = false;
-  $('offHint').textContent = remote ? '' : 'Start it on the phone, or allow remote control in vhmon.';
+  $('offHint').textContent = s?.watchPaused ? '👁 Watching is paused. Turning the camera on resumes it.' : remote ? '' : 'Start it on the phone, or allow remote control in vhmon.';
+  $('offText').textContent = s?.watchPaused ? 'Camera stopped (watching paused)' : 'Camera is off';
   $('remote').hidden = !camOnline || !remote;
   $('noRemote').hidden = !camOnline || !s || remote;
   if (!s) return;
-  $('camOffBtn').hidden = !streaming || s.watching; // the watch policy keeps the camera on
-  if (s.watching && streaming) $('remoteMsg').textContent = $('remoteMsg').textContent || '👁 Watching: the camera stays on by policy and is analysed on the phone.';
+  $('camOffBtn').hidden = !streaming;
+  $('camOffBtn').textContent = s.watching ? '⏹ Stop camera (pause watching)' : '⏹ Stop camera';
+  if (s.watching && streaming) $('remoteMsg').textContent = $('remoteMsg').textContent || '👁 Watching: the camera is analysed on the phone. Stopping it pauses watching until you turn it on again.';
   $('torchBtn').disabled = !s.hasTorch; // works with the camera off too (night light)
   $('torchBtn').title = s.hasTorch ? '' : 'This phone has no flashlight on this camera';
   $('torchBtn').classList.toggle('active', s.torch);
@@ -533,6 +540,7 @@ function applyState() {
   $('ringBtn').classList.toggle('active', s.ringing);
   $('ringBtn').textContent = s.ringing ? '🔕 Stop ring' : '🔔 Ring';
   $('flipBtn').disabled = !streaming;
+  $('flipBtn').textContent = s.facing === 'front' ? '📷 Back camera' : '🤳 Front camera'; // the camera you switch to
   if (s.volume !== null && document.activeElement !== $('volume')) $('volume').value = s.volume;
   $('quality').value = s.quality;
   renderAlarms(s);
@@ -607,12 +615,17 @@ $('alarmForm').onsubmit = (e) => {
 
 // The phone reports what its open camera really did with the flash, and any light error.
 function lightProblem(s) {
-  // Many phones (e.g. Galaxy S9+) can't light the back LED while the front camera is in use.
-  if (s.torch && s.openSide === 'front' && s.lightError)
-    return '⚠ This phone can\'t use the back light while the front camera is on. Flip to the back camera (🔄), or use 💡 Front light, which uses the screen.';
+  // The phone switches a light off again when it can't light it, and says why.
+  const why = {
+    'back-busy': '⚠ This phone can\'t use the back light while the front camera is on. Switch to the back camera, or use 💡 Front light (the screen).',
+    'front-busy': '⚠ This phone can\'t use the front light while the back camera is on.',
+    'back-failed': '⚠ The phone couldn\'t turn on the back light.',
+    'front-failed': '⚠ The phone couldn\'t turn on the front light.',
+  }[s.lightError];
+  if (why) return why;
   const asked = s.openSide === 'back' ? s.torch : s.openSide === 'front' && s.frontLed ? s.frontLight : null;
   if (asked && s.lightActual === false) return `⚠ The phone didn't turn on the ${s.openSide} light while its camera is on.`;
-  if (s.lightError && (s.torch || s.frontLight)) return `⚠ Light problem on the phone: ${s.lightError}`;
+  if (s.lightError) return `⚠ Light problem on the phone: ${s.lightError}`;
   return '';
 }
 

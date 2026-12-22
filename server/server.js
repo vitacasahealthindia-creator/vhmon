@@ -464,7 +464,7 @@ function pickState(s) {
     })) : [],
     canAlarm: s.canAlarm !== false,
     tz: typeof s.tz === 'string' ? s.tz.slice(0, 64) : null,
-    watching: b(s.watching), helpButton: b(s.helpButton),
+    watching: b(s.watching), watchPaused: b(s.watchPaused), helpButton: b(s.helpButton),
     voices: Array.isArray(s.voices) ? s.voices.filter((l) => typeof l === 'string' && isLang(l)).slice(0, 30) : null,
   };
 }

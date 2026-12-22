@@ -78,6 +78,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
     private val announcer = Announcer(ctx) { post { sendState() } }
     private val watcher = Watcher { kind, msg -> post { sendAlert(kind, msg) } }
     private var watching = false
+    private var watchPaused = false // the web stopped the camera while the policy says watch; "camera on" resumes
     private val pendingAlerts = mutableListOf<JSONObject>() // raised while offline; sent on reconnect
 
     private var factory: PeerConnectionFactory? = null
@@ -171,7 +172,19 @@ class Streamer(private val ctx: Context, private var device: Device, private val
     }
 
     /** Only used by the notification's "Camera off" button; the camera is started from the web. */
-    fun setCamera(on: Boolean) = post { if (on) startMedia("phone") else if (!watching) stopMedia() }
+    fun setCamera(on: Boolean) = post { setCameraRemote(on) }
+
+    /** Camera on/off from the web. In watch mode, off pauses watching until it's turned on again. */
+    private fun setCameraRemote(on: Boolean) {
+        if (on) {
+            watchPaused = false
+            if (watcher.shouldWatch()) applyWatch() else startMedia("remote")
+        } else {
+            if (watching || watcher.shouldWatch()) { watchPaused = true; applyWatch() }
+            stopMedia()
+        }
+        sendState()
+    }
 
     /** The patient pressed "I need help" (screen button or notification). */
     fun helpPressed() = post {
@@ -186,7 +199,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
     /** Start/stop on-device watching to match the policy and its hours. */
     private fun applyWatch() {
         if (stopped || factory == null) return
-        val want = watcher.shouldWatch()
+        val want = watcher.shouldWatch() && !watchPaused
         if (want && !watching) {
             watching = true
             watcher.reset()
@@ -285,11 +298,13 @@ class Streamer(private val ctx: Context, private var device: Device, private val
     /** Should the camera facing [isBack] have its LED on? (Front without an LED uses the screen instead.) */
     private fun lightFor(isBack: Boolean) = if (isBack) backLight else frontLight && ledFront != null
 
-    private fun setLed(id: String?, on: Boolean) {
-        if (id == null) return
-        runCatching { cm.setTorchMode(id, on) }
-            .onSuccess { Log.i(TAG, "torch mode $id → $on"); if (lightError?.startsWith("torch") == true) lightError = null }
-            .onFailure { Log.w(TAG, "torch mode $id → $on failed: ${it.message}"); if (on) lightError = "torch: ${it.message}" } // e.g. busy while another camera streams
+    /** Torch mode for a camera's LED (no open camera needed). False if the phone refused. */
+    private fun setLed(id: String?, on: Boolean): Boolean {
+        if (id == null) return false
+        return runCatching { cm.setTorchMode(id, on) }
+            .onSuccess { Log.i(TAG, "torch mode $id → $on") }
+            .onFailure { Log.w(TAG, "torch mode $id → $on failed: ${it.message}") } // e.g. busy while another camera streams
+            .isSuccess
     }
 
     /** Put every light in the state the web asked for, whichever camera is streaming. */
@@ -297,12 +312,15 @@ class Streamer(private val ctx: Context, private var device: Device, private val
         val open = if (streaming && camera != null) back else null // which side's camera is open (it controls its own LED)
         Log.i(TAG, "lights: back=$backLight front=$frontLight open=${open?.let { if (it) "back" else "front" } ?: "none"} ledBack=$ledBack ledFront=$ledFront")
         camera?.setTorch(lightFor(back))
-        if (open != true) setLed(ledBack, backLight)
-        if (open != false) setLed(ledFront, frontLight && ledFront != null)
+        // If the phone refuses a light (e.g. Galaxy S9+: no back LED while the front camera streams), don't pretend
+        // it's on: switch the request off and tell the web why.
+        if (open != true && !setLed(ledBack, backLight) && backLight) { backLight = false; lightError = if (open == false) "back-busy" else "back-failed" }
+        if (open != false && ledFront != null && !setLed(ledFront, frontLight) && frontLight) { frontLight = false; lightError = if (open == true) "front-busy" else "front-failed" }
         if (ledFront == null && ScreenLight.on != frontLight) ScreenLight.set(ctx, frontLight)
     }
 
     private fun setLight(isBack: Boolean, on: Boolean) {
+        lightError = null
         if (isBack) backLight = on else frontLight = on
         applyLights()
         sendState()
@@ -359,7 +377,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
     private fun onCommand(name: String, value: Any?) {
         Log.i(TAG, "command $name=$value")
         when (name) {
-            "camera" -> if (value == true) startMedia("remote") else if (watching) sendState() /* policy keeps it on */ else stopMedia()
+            "camera" -> setCameraRemote(value == true)
             "flip" -> flip()
             "torch" -> setLight(isBack = true, on = value == true)
             "frontLight" -> setLight(isBack = false, on = value == true)
@@ -397,7 +415,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
         .put("name", device.name).put("personaIcon", device.personaIcon).put("personaName", device.personaName)
         .put("alarms", Alarms.toJson(ctx)).put("canAlarm", true).put("tz", java.util.TimeZone.getDefault().id)
         .put("voices", org.json.JSONArray(announcer.voices))
-        .put("watching", watching).put("helpButton", watcher.helpButtonEnabled())
+        .put("watching", watching).put("watchPaused", watchPaused && watcher.shouldWatch()).put("helpButton", watcher.helpButtonEnabled())
 
     private fun sendState() {
         if (stopped) return
@@ -481,7 +499,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
         device = device.copy(name = m.optString("name", device.name), personaIcon = persona.optString("icon", device.personaIcon),
             personaName = persona.optString("name", device.personaName), settings = settings).also { it.save(ctx) }
         applySettings(settings)
-        m.optJSONObject("policy")?.let { watcher.setPolicy(it); applyWatch() }
+        m.optJSONObject("policy")?.let { watcher.setPolicy(it); watchPaused = false; applyWatch() } // saving a policy resumes watching
         sendState()
     }
 
