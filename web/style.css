@@ -242,3 +242,4 @@ dialog.alerts-dlg { width:min(96vw, 920px); max-height:90vh; overflow:auto; padd
 .viewer:fullscreen .vbar { padding:.5rem 1rem; }
 .viewer { margin-bottom:.75rem; }
 .viewer:fullscreen .grip, .viewer:-webkit-full-screen .grip { display:none; }
+.tile .meta .info { cursor:pointer; } .tile .meta .info:hover b { text-decoration:underline; }

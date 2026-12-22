@@ -175,6 +175,15 @@ async function rotateCamera(cam) {
   try { await api(`/api/cameras/${cam.cameraId}`, { method: 'PATCH', body: { rotation: deg } }); } catch {}
 }
 
+/** One click → [single] (after a short wait, so a double click doesn't also trigger it), double click → [dbl]. */
+function onVideoClicks(el, ignore, single, dbl) {
+  let timer = null;
+  el.addEventListener('click', (e) => {
+    if (ignore(e) || e.detail > 1) return;
+    clearTimeout(timer); timer = setTimeout(() => { timer = null; single(e); }, 250);
+  });
+  el.addEventListener('dblclick', (e) => { if (ignore(e)) return; clearTimeout(timer); timer = null; e.preventDefault(); dbl(e); });
+}
 function toggleFullscreen(el, video) {
   if (isFullscreen(el)) return (document.exitFullscreen || document.webkitExitFullscreen)?.call(document);
   if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
@@ -211,6 +220,8 @@ function makeTile(c) {
         <div class="gear-row">🔍 Zoom <span class="zoom-ctl"><button data-c="zoom-out" title="Zoom out">−</button><span class="zoom-val">1×</span><button data-c="zoom-in" title="Zoom in">+</button></span></div>
         <button data-c="back" role="menuitem">🔦 Back light</button>
         <button data-c="front" role="menuitem">💡 Front light</button>
+        <button data-c="ring" role="menuitem" title="Ring the phone loudly (up to 60 s)">🔔 Ring</button>
+        <button data-c="vibrate" role="menuitem" title="Vibrate the phone once">📳 Vibrate</button>
       </div>
     </div>
     </div>
@@ -220,10 +231,12 @@ function makeTile(c) {
   t.live = new TileLive(c, li);
   const thumb = li.querySelector('.thumb');
   // Live: open the device page. Not live: ▶ turns the camera on right here.
-  thumb.onclick = (e) => {
-    if (e.closedMenu || e.target.closest('.tile-ctl') || e.target.closest('.play')) return;
-    if (t.live.isLive()) go(t.cam.url); else if (!t.live.online) go(t.cam.url);
-  };
+  // On the video: one click stops/resumes the camera, a double click toggles full screen.
+  onVideoClicks(thumb, (e) => e.closedMenu || e.target.closest('.tile-ctl') || e.target.closest('.play'),
+    () => { if (!t.cam.paired || !t.live.online) go(t.cam.url); else t.live.playStop(); },
+    () => toggleFullscreen(li.querySelector('.tile-media'), t.live.video));
+  // The name under the video opens the device page.
+  const info = li.querySelector('.meta .info'); info.title = 'Open the device page'; info.onclick = () => go(t.cam.url);
   li.querySelector('.play').onclick = (e) => { e.stopPropagation(); t.live.turnOn(); };
   li.querySelectorAll('.tile-ctl').forEach((bar) => { bar.onclick = (e) => {
     e.stopPropagation();
@@ -234,11 +247,13 @@ function makeTile(c) {
     if (c2 === 'flip') t.live.command('flip');
     if (c2 === 'back') toggleLight((n, v) => t.live.command(n, v), st, 'back', t.cam.cameraId);
     if (c2 === 'front') toggleLight((n, v) => t.live.command(n, v), st, 'front', t.cam.cameraId);
-    if (c2 === 'playstop') { if (t.live.isLive() || t.live.turningOn) t.live.command('camera', false); else t.live.turnOn(); }
+    if (c2 === 'playstop') t.live.playStop();
     if (c2 === 'zoom-in' || c2 === 'zoom-out') { // show the new zoom right away; the phone's state confirms it
       const z = nextZoom(st, c2 === 'zoom-in' ? 1 : -1); t.live.command('zoom', z);
       if (t.live.state) { t.live.state.zoom = z; t.live.render(); }
     }
+    if (c2 === 'ring') t.live.command('ring', !st.ringing);
+    if (c2 === 'vibrate') t.live.command('vibrate');
     if (c2 === 'rec') t.live.rec.toggle();
     if (c2 === 'talk') t.live.toggleTalk();
     if (c2 === 'rotate') rotateCamera(t.cam);
@@ -338,6 +353,7 @@ class TileLive {
     if (!this.closed) this.render();
   }
   command(name, value) { this.ws?.readyState === 1 && this.ws.send(JSON.stringify({ type: 'command', name, value })); }
+  playStop() { if (this.isLive() || this.turningOn) this.command('camera', false); else this.turnOn(); }
   turnOn() { if (!this.online) return; this.turningOn = true; this.command('camera', true); this.render(); }
   close() { this.teardown(); this.closed = true; this.ws?.close(); this.ws = null; }
   render() {
@@ -378,6 +394,9 @@ class TileLive {
     bb.title = lb.needsFlip ? 'This phone can\'t use its back light with the front camera: tap to switch to the back camera with the light on' : lb.lit ? 'Back light is on' : lb.failed ? notLitMsg('back', s) : 'Back light';
     fb.title = lf.lit ? 'Front light is on' : lf.failed ? notLitMsg('front', s) : s.frontLed ? 'Front light' : 'Front light (phone screen)';
     ctl.title = lightProblem(s);
+    const rg = ctl.querySelector('[data-c=ring]');
+    rg.classList.toggle('active', !!s.ringing); rg.textContent = s.ringing ? '🔕 Stop ring' : '🔔 Ring';
+    rg.disabled = ctl.querySelector('[data-c=vibrate]').disabled = !this.online || !s.fullControl;
     updatePlayAll();
   }
 }
@@ -867,7 +886,10 @@ $('gearBtn').onclick = (e) => { e.stopPropagation(); $('gearMenu').hidden = !$('
 // A click anywhere outside a ⚙ menu (and its ⚙ button) closes it — on the device page and on every tile.
 // Capture phase, so buttons that stop propagation (⋮, ▶ …) still close it.
 function closeGearMenus(e) {
-  if (!e || (!e.target.closest('#gearMenu') && !e.target.closest('#gearBtn'))) $('gearMenu').hidden = true;
+  if (!e || (!e.target.closest('#gearMenu') && !e.target.closest('#gearBtn'))) {
+    if (e && !$('gearMenu').hidden && stageEl.contains(e.target)) e.closedMenu = true; // that click only closes the menu
+    $('gearMenu').hidden = true;
+  }
   document.querySelectorAll('.tile .gear-pop:not([hidden])').forEach((pop) => {
     const tile = pop.closest('.tile');
     if (e && (pop.contains(e.target) || tile.querySelector('[data-c=gear]').contains(e.target))) return;
@@ -997,6 +1019,9 @@ $('soundBtn').onclick = () => {
 
 // Full screen on the stage (not the bare video) so a rotated picture stays rotated.
 $('fullBtn').onclick = () => toggleFullscreen($('viewer'), $('video'));
+onVideoClicks(stageEl, (e) => e.closedMenu || !!e.target.closest('.grip, button, select, .gear-menu'),
+  () => { if (current && camOnline && camState?.fullControl) $('stageStop').click(); },
+  () => toggleFullscreen($('viewer'), $('video')));
 const syncFull = () => { $('fullBtn').textContent = isFullscreen($('viewer')) ? '🗗' : '⛶'; };
 document.addEventListener('fullscreenchange', syncFull); document.addEventListener('webkitfullscreenchange', syncFull);
 $('rotateBtn').onclick = () => current && rotateCamera(current);
