@@ -69,9 +69,20 @@ async function userFromToken(token) {
 }
 
 // ---- profiles
+const PROFILE_COLS = 'handle, is_admin, status, can_add_devices, device_limit';
 async function getProfile(userId) {
-  return must(await sb.from('profiles').select('handle').eq('id', userId).maybeSingle());
+  return must(await sb.from('profiles').select(PROFILE_COLS).eq('id', userId).maybeSingle());
 }
+// Account status is checked on every signed-in request: cache it briefly, and drop it when the admin changes it.
+const profileCache = new Map();
+async function getProfileCached(userId) {
+  const hit = profileCache.get(userId);
+  if (hit && hit.until > Date.now()) return hit.p;
+  const p = await getProfile(userId);
+  profileCache.set(userId, { p, until: Date.now() + 20_000 });
+  return p;
+}
+const forgetProfile = (userId) => profileCache.delete(userId);
 /**
  * A handle from the email address, no questions asked: "Pankaj.Gupta+x@gmail.com" → "pankaj-gupta".
  * Taken or reserved → add a number: pankaj-gupta2, pankaj-gupta3…
@@ -92,6 +103,7 @@ async function setHandle(userId, handle) {
   if (!HANDLE_RE.test(handle)) throw new UserError('Handle: 3–30 characters, lowercase letters, digits and dashes.');
   if (RESERVED.has(handle)) throw new UserError('That handle is reserved. Try another.');
   const { error } = await sb.from('profiles').upsert({ id: userId, handle });
+  forgetProfile(userId);
   if (error?.code === '23505') throw new UserError('That handle is taken. Try another.', 409);
   if (error) throw error;
   return { handle };
@@ -300,7 +312,71 @@ async function shareFromToken(token) {
   return row;
 }
 
+// ---- admin ----
+async function getSetting(key, fallback) {
+  const r = must(await sb.from('app_settings').select('value').eq('key', key).maybeSingle());
+  return r ? r.value : fallback;
+}
+async function setSetting(key, value) {
+  must(await sb.from('app_settings').upsert({ key, value, updated_at: new Date().toISOString() }));
+}
+async function touchCamera(cameraId) {
+  if (!/^[0-9a-f-]{36}$/i.test(String(cameraId))) return;
+  must(await sb.from('cameras').update({ last_seen_at: new Date().toISOString() }).eq('id', cameraId));
+}
+/** Everyone, with their profile and devices (for the admin page). */
+async function adminUsers() {
+  const users = [];
+  for (let page = 1; page <= 50; page++) {
+    const { data, error } = await sb.auth.admin.listUsers({ page, perPage: 1000 });
+    if (error) throw error;
+    users.push(...data.users);
+    if (data.users.length < 1000) break;
+  }
+  const profiles = must(await sb.from('profiles').select('id, ' + PROFILE_COLS));
+  const cams = must(await sb.from('cameras').select('id, owner_id, name, slug, paired_at, last_seen_at, created_at'));
+  const pById = new Map(profiles.map((p) => [p.id, p]));
+  return users.map((u) => ({ user: u, profile: pById.get(u.id) || null, cameras: cams.filter((c) => c.owner_id === u.id) }));
+}
+/** Pause/block/unblock, device switch and limit. Pause and block also stop sign-in (Supabase ban). */
+async function adminUpdateUser(userId, { status, canAddDevices, deviceLimit }) {
+  const { data: u, error } = await sb.auth.admin.getUserById(userId);
+  if (error || !u?.user) throw new UserError('User not found.', 404);
+  if (!(await getProfile(userId))) await autoHandle(userId, u.user.email); // never signed in to the web yet
+  const patch = {};
+  if (status !== undefined) {
+    if (!['active', 'paused', 'blocked'].includes(status)) throw new UserError('Unknown status.');
+    patch.status = status;
+  }
+  if (canAddDevices !== undefined) patch.can_add_devices = canAddDevices === true;
+  if (deviceLimit !== undefined) {
+    if (deviceLimit !== null && !(Number.isInteger(deviceLimit) && deviceLimit >= 0 && deviceLimit <= 1000)) throw new UserError('Device limit: a whole number 0–1000 (or empty for the default).');
+    patch.device_limit = deviceLimit;
+  }
+  if (Object.keys(patch).length) must(await sb.from('profiles').update(patch).eq('id', userId));
+  if (status !== undefined) {
+    const r = await sb.auth.admin.updateUserById(userId, { ban_duration: status === 'active' ? 'none' : '876000h' });
+    if (r.error) throw r.error;
+  }
+  forgetProfile(userId);
+  return getProfile(userId);
+}
+async function trackClicks(day, counts) {
+  for (const [button, n] of Object.entries(counts)) {
+    const { error } = await sb.rpc('track_clicks', { p_day: day, p_button: button, p_n: n });
+    if (error) throw error;
+  }
+}
+async function topClicks(days) {
+  const since = new Date(Date.now() - days * 86400_000).toISOString().slice(0, 10);
+  const rows = must(await sb.from('ui_clicks').select('button, n').gte('day', since));
+  const sum = new Map();
+  for (const r of rows) sum.set(r.button, (sum.get(r.button) || 0) + r.n);
+  return [...sum].map(([button, n]) => ({ button, n })).sort((a, b) => b.n - a.n);
+}
+
 module.exports = {
+  getProfileCached, forgetProfile, getSetting, setSetting, touchCamera, adminUsers, adminUpdateUser, trackClicks, topClicks,
   createShare, listShares, revokeShare, shareFromToken, autoHandle,
   deleteAccount, setPolicy, addAlert, listAlerts, openAlertCounts, ackAlert,
   savePushSubscription, deletePushSubscription, pushSubscriptionsOf, dropPushEndpoint,

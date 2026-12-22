@@ -272,3 +272,18 @@ dialog.msg-dlg { width:min(96vw, 720px); max-height:90vh; overflow:auto; }
 .site-foot a { color:inherit; }
 .support-links { flex-wrap:wrap; gap:.5rem; }
 @media (max-width:560px) { #acctHandle { display:none; } header nav { gap:.4rem; } }
+/* 🛡 Admin */
+.admin { max-width:1200px; margin:0 auto; padding:1rem; }
+.adm-totals { display:grid; grid-template-columns:repeat(auto-fill, minmax(120px, 1fr)); gap:.6rem; margin:.5rem 0 1rem; }
+.adm-stat { display:flex; flex-direction:column; padding:.7rem .9rem; } .adm-stat b { font-size:1.5rem; }
+.adm-settings { margin-bottom:1rem; } .adm-settings input { width:5rem; }
+.adm-table-wrap { overflow-x:auto; }
+.adm-table { width:100%; border-collapse:collapse; font-size:.9rem; }
+.adm-table th, .adm-table td { text-align:left; padding:.45rem .5rem; border-bottom:1px solid #ffffff14; vertical-align:top; }
+.adm-table th { font-weight:600; color:var(--muted, #9ab); white-space:nowrap; }
+.adm-table tr.off td { opacity:.75; } .adm-table tr.off .st { outline:1px solid var(--danger); }
+.adm-table .lim { width:6.5rem; } .adm-table select { min-height:0; }
+#admSearch { max-width:16rem; }
+.adm-clicks { padding-left:1.4rem; } .adm-clicks li { display:grid; grid-template-columns:minmax(10rem, 18rem) 1fr 3rem; gap:.6rem; align-items:center; padding:.2rem 0; }
+.adm-clicks .bar { background:#ffffff10; border-radius:.3rem; height:.6rem; overflow:hidden; } .adm-clicks .bar i { display:block; height:100%; background:var(--accent); }
+.adm-clicks b { text-align:right; }

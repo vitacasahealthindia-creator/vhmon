@@ -31,6 +31,12 @@ v1 turns that phone into a camera that the caregiver can watch live, from anywhe
   signed in (then the header shows **Console** · 👤 Profile · Sign out). The **console** is `/<handle>` (the devices grid);
   `/account` is the **Profile** (name, email, sign-in method, member since; Google name/photo come from the sign-in, nothing
   extra is stored). Anyone can set or change a password there — Google users too, then email + password also works. Every page has a support footer: WhatsApp +91 72592 55869 and vitacasahealthindia@gmail.com.
+- `/admin`: **superuser only** (`profiles.is_admin`, set in the database). All users with sign-up date, last sign-in,
+  devices added / live now, each device's last connection; **pause** or **block** an account (both stop sign-in via a
+  Supabase ban and cut open sessions, live views and share links; pause = temporary, block = long-term); per user
+  **pause adding devices** and a **device limit**; the **default device limit** (1, changeable) applies to everyone
+  without their own; admins have no limit; existing devices are never removed. **Most clicked buttons**: anonymous
+  counts per button per day (no user, device or URL recorded).
 - `/s/<link>`: a **share link** for one device, made from ⚙ or ⋮ (1 h … 30 days, optional label, revocable). No account
   needed: watch, listen, two-way talk, turn the camera on — nothing else (no stop, settings, alerts, battery, location,
   reminders). Only a hash is stored; guests are cut off at expiry or revoke.

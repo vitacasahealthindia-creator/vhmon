@@ -1,6 +1,6 @@
 // vhmon web app: sign-in, cameras per account (/<handle>/<slug>), personas, live view, talk-back, local recording.
 const $ = (id) => document.getElementById(id);
-const VIEWS = ['loading', 'landingView', 'authView', 'handleView', 'listView', 'accountView', 'liveView', 'alertsView', 'guestView', 'notFoundView'];
+const VIEWS = ['loading', 'landingView', 'authView', 'handleView', 'listView', 'accountView', 'liveView', 'alertsView', 'guestView', 'adminView', 'notFoundView'];
 const show = (id) => { if (id !== 'listView') closeTiles(); for (const v of VIEWS) $(v).hidden = v !== id; window.scrollTo(0, 0); };
 const wsUrl = (q) => `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?${new URLSearchParams(q)}`;
 document.querySelectorAll('.origin').forEach((e) => { e.textContent = location.host; });
@@ -28,6 +28,8 @@ async function boot() {
   config = await fetch('/api/config').then((r) => (r.ok ? r.json() : null)).catch(() => null);
   if (!config) { $('loading').textContent = 'The server is not set up for accounts yet.'; return; }
   sb = supabase.createClient(config.supabaseUrl, config.supabaseKey);
+  const oauthErr = new URLSearchParams(location.hash.slice(1)).get('error_description') || new URLSearchParams(location.search).get('error_description');
+  if (oauthErr) accountMsg = bannedMsg(oauthErr);
   $('personaType').replaceChildren(...Object.entries(config.personas).map(([k, p]) => new Option(`${p.icon} ${p.label}`, k)));
   sb.auth.onAuthStateChange((event) => { if (event === 'SIGNED_IN' || event === 'SIGNED_OUT') route(); });
   window.addEventListener('popstate', route);
@@ -44,6 +46,8 @@ let routing = Promise.resolve();
 function route() { routing = routing.then(doRoute, doRoute); return routing; }
 // Routes: /  (public home) · /login · /signup · /account · /<handle> (my devices) · /<handle>/<device> (live)
 //         · /<handle>/<device>/alerts (its alerts + alert settings)
+let accountMsg = '';
+const bannedMsg = (m) => (/banned/i.test(m || '') ? 'This account is paused or blocked. Contact support: WhatsApp +91 72592 55869 or vitacasahealthindia@gmail.com.' : m);
 async function doRoute() {
   closeLive(); closeAlertsPage(); hideMenu(); closeGuest();
   const path = location.pathname.replace(/\/+$/, '') || '/';
@@ -51,7 +55,14 @@ async function doRoute() {
   if (sm) { renderNav(); return openGuest(sm[1]); } // share link: no account needed
   const session = (await sb.auth.getSession()).data.session;
   me = null;
-  if (session) { try { me = await api('/api/me'); me.user = session.user; } catch { me = null; } }
+  if (session) {
+    try { me = await api('/api/me'); me.user = session.user; }
+    catch (err) { me = null; if (err.status === 403) { accountMsg = err.message; await sb.auth.signOut(); } }
+  }
+  if (!me && accountMsg) { // paused or blocked by the admin
+    history.replaceState(null, '', '/login'); setAuthMode(false); renderNav(); show('authView');
+    $('authMsg').textContent = accountMsg; accountMsg = ''; return;
+  }
   renderNav();
   if (!me) {
     if (path === '/') { document.title = 'vhmon — turn an old phone into a baby & patient monitor'; return show('landingView'); }
@@ -70,6 +81,7 @@ async function doRoute() {
     return doRoute();
   }
   if (path === '/account') return renderAccount();
+  if (path === '/admin') { if (!me.isAdmin) return show('notFoundView'); return openAdmin(); }
   const m = path.match(/^\/([^/]+)(?:\/([^/]+)(\/alerts)?)?$/);
   if (m && !m[2]) {
     if (m[1].toLowerCase() !== me.handle) return show('notFoundView');
@@ -99,6 +111,7 @@ function renderNav() {
   }
   $('homeLink').href = '/'; // the logo is always the public home page; "Console" is the account
   $('ctaOut').hidden = !!me; $('ctaIn').hidden = !me;
+  $('navAdmin').hidden = !me?.isAdmin;
 }
 
 // ---------- Sign in / sign up ----------
@@ -123,7 +136,7 @@ $('authForm').onsubmit = async (e) => {
       : await sb.auth.signInWithPassword({ email, password });
     if (error) throw error;
     if (signingUp && !data.session) $('authMsg').textContent = 'Check your email and tap the link to confirm, then sign in.';
-  } catch (err) { $('authMsg').textContent = err.message; }
+  } catch (err) { $('authMsg').textContent = bannedMsg(err.message); }
   $('authBtn').disabled = false;
 };
 $('googleBtn').onclick = async () => {
@@ -147,6 +160,7 @@ const tiles = new Map(); // cameraId -> { li, cam, live: TileLive }
 async function renderList() {
   try { cams = await api('/api/cameras'); } catch (err) { $('emptyMsg').textContent = err.message; return; }
   $('emptyMsg').hidden = cams.length > 0;
+  renderLimit(cams.length);
   renderAlertsHead();
   const ids = new Set(cams.map((c) => c.cameraId));
   for (const [id, t] of tiles) if (!ids.has(id)) { t.live.close(); t.li.remove(); tiles.delete(id); }
@@ -187,9 +201,9 @@ function onVideoClicks(el, ignore, single, dbl) {
   let timer = null;
   el.addEventListener('click', (e) => {
     if (ignore(e) || e.detail > 1) return;
-    clearTimeout(timer); timer = setTimeout(() => { timer = null; single(e); }, 250);
+    clearTimeout(timer); timer = setTimeout(() => { timer = null; countClick('video:click'); single(e); }, 250);
   });
-  el.addEventListener('dblclick', (e) => { if (ignore(e)) return; clearTimeout(timer); timer = null; e.preventDefault(); dbl(e); });
+  el.addEventListener('dblclick', (e) => { if (ignore(e)) return; clearTimeout(timer); timer = null; e.preventDefault(); countClick('video:dblclick'); dbl(e); });
 }
 function toggleFullscreen(el, video) {
   if (isFullscreen(el)) return (document.exitFullscreen || document.webkitExitFullscreen)?.call(document);
@@ -528,6 +542,15 @@ function openCamDialog(cam = null) {
   $('camDlg').showModal();
 }
 $('addBtn').onclick = () => openCamDialog();
+// Device limit (set by the admin): say so before the form, not after.
+function renderLimit(count) {
+  const max = me?.deviceLimit, can = me?.canAddDevices !== false;
+  const full = !can || (max !== null && max !== undefined && count >= max);
+  $('addBtn').disabled = full;
+  $('limitNote').hidden = !full;
+  $('limitNote').textContent = !can ? 'Adding devices is paused for your account. Contact support (below) for help.'
+    : `Your account can have ${max} device${max === 1 ? '' : 's'}. To add more, contact support (below).`;
+}
 $('camName').oninput = () => { if (!slugTouched) $('camSlug').value = slugify($('camName').value); };
 $('camSlug').oninput = () => { slugTouched = true; };
 
@@ -1175,6 +1198,138 @@ const liveRec = makeRecorder(() => $('video').srcObject, () => current?.name, ()
 const stopRecording = () => liveRec.stop();
 $('recBtn').onclick = () => liveRec.toggle();
 window.addEventListener('beforeunload', (e) => { if (recorders.size) { e.preventDefault(); e.returnValue = ''; } });
+
+// ---------- 🛡 Admin (superuser only; the server checks it too) ----------
+let admData = null;
+const fmtWhen = (iso) => {
+  if (!iso) return '—';
+  const m = Math.round((Date.now() - new Date(iso)) / 60000);
+  const ago = m < 1 ? 'just now' : m < 60 ? `${m} min ago` : m < 48 * 60 ? `${Math.round(m / 60)} h ago` : `${Math.round(m / 1440)} days ago`;
+  return ago;
+};
+async function openAdmin() {
+  document.title = 'Admin · vhmon';
+  show('adminView');
+  await Promise.all([loadAdmin(), loadClicks()]);
+}
+async function loadAdmin() {
+  try { admData = await api('/api/admin/overview'); } catch (err) { $('admMsg').textContent = err.message; return; }
+  const t = admData.totals;
+  $('admTotals').replaceChildren(...[['Users', t.users], ['Devices added', t.devices], ['Paired', t.paired], ['Live now', t.live],
+    ['Streaming', t.streaming], ['Viewers now', t.viewers], ['Paused', t.paused], ['Blocked', t.blocked]].map(([k, v]) => {
+    const d = document.createElement('div'); d.className = 'card adm-stat'; d.innerHTML = '<b></b><span class="muted small"></span>';
+    d.querySelector('b').textContent = v; d.querySelector('span').textContent = k; return d;
+  }));
+  if (document.activeElement !== $('admDefault')) $('admDefault').value = admData.defaultDeviceLimit;
+  renderAdminUsers();
+}
+function renderAdminUsers() {
+  if (!admData) return;
+  const q = $('admSearch').value.trim().toLowerCase();
+  const rows = admData.users.filter((u) => !q || (u.email || '').toLowerCase().includes(q) || (u.handle || '').includes(q))
+    .sort((a, b) => (b.lastSignInAt || '').localeCompare(a.lastSignInAt || ''));
+  $('admUsers').replaceChildren(...rows.map((u) => {
+    const tr = document.createElement('tr'); tr.dataset.id = u.id;
+    const live = u.devices.filter((d) => d.live).length;
+    const lastDev = u.devices.map((d) => d.lastSeenAt).filter(Boolean).sort().pop();
+    tr.innerHTML = `<td><b class="em"></b><br><span class="muted small hd"></span></td><td class="small su"></td><td class="small ls"></td>
+      <td class="small dv"></td><td class="small ld"></td>
+      <td><select class="st" aria-label="Account"><option value="active">✅ Active</option><option value="paused">⏸ Paused</option><option value="blocked">⛔ Blocked</option></select></td>
+      <td><label class="inline check"><input type="checkbox" class="ca"> allowed</label></td>
+      <td><input type="number" class="lim" min="0" max="1000" step="1" aria-label="Device limit"></td>`;
+    tr.querySelector('.em').textContent = u.email || '(no email)';
+    tr.querySelector('.hd').textContent = [u.handle ? `@${u.handle}` : null, u.provider === 'google' ? 'Google' : u.provider, u.isAdmin ? '🛡 admin' : null].filter(Boolean).join(' · ');
+    tr.querySelector('.su').textContent = new Date(u.createdAt).toLocaleDateString();
+    tr.querySelector('.ls').textContent = fmtWhen(u.lastSignInAt);
+    tr.querySelector('.ls').title = u.lastSignInAt ? new Date(u.lastSignInAt).toLocaleString() : 'never';
+    tr.querySelector('.dv').textContent = `${u.devices.length} added · ${live} live`;
+    tr.querySelector('.dv').title = u.devices.map((d) => `${d.name}: ${d.live ? (d.streaming ? 'live, streaming' : 'live') : d.paired ? 'offline' : 'not paired'}`).join('\n');
+    tr.querySelector('.ld').textContent = live ? 'connected now' : fmtWhen(lastDev);
+    const st = tr.querySelector('.st'), ca = tr.querySelector('.ca'), lim = tr.querySelector('.lim');
+    st.value = u.status; ca.checked = u.canAddDevices;
+    lim.value = u.deviceLimit ?? ''; lim.placeholder = u.isAdmin ? 'no limit' : `default (${admData.defaultDeviceLimit})`;
+    st.disabled = u.isAdmin && u.id === me.user?.id; lim.disabled = ca.disabled = u.isAdmin;
+    tr.classList.toggle('off', u.status !== 'active');
+    const save = async (patch, what) => {
+      try {
+        await api(`/api/admin/users/${u.id}`, { method: 'PATCH', body: patch });
+        Object.assign(u, patch); tr.classList.toggle('off', u.status !== 'active');
+        $('admMsg').textContent = `${u.email}: ${what}.`;
+      } catch (err) { $('admMsg').textContent = err.message; loadAdmin(); }
+    };
+    st.onchange = () => {
+      if (st.value !== 'active' && !confirm(`${st.value === 'paused' ? 'Pause' : 'Block'} ${u.email}? They can't sign in, and anyone watching their devices is cut off.`)) { st.value = u.status; return; }
+      save({ status: st.value }, st.value === 'active' ? 'active again, can sign in' : `${st.value}, can't sign in`);
+    };
+    ca.onchange = () => save({ canAddDevices: ca.checked }, ca.checked ? 'can add devices' : 'adding devices paused');
+    lim.onchange = () => {
+      const v = lim.value.trim() === '' ? null : Number(lim.value);
+      save({ deviceLimit: v }, v === null ? `device limit back to default (${admData.defaultDeviceLimit})` : `device limit ${v}`);
+    };
+    return tr;
+  }));
+}
+async function loadClicks() {
+  let list = [];
+  try { list = await api(`/api/admin/clicks?days=${$('admDays').value}`); } catch (err) { $('admMsg').textContent = err.message; }
+  const max = list[0]?.n || 1;
+  $('admClicks').replaceChildren(...list.map((c) => {
+    const li = document.createElement('li');
+    li.innerHTML = '<span class="nm"></span><span class="bar"><i></i></span><b></b>';
+    li.querySelector('.nm').textContent = buttonName(c.button);
+    li.querySelector('.nm').title = c.button;
+    li.querySelector('i').style.width = `${Math.max(2, (100 * c.n) / max)}%`;
+    li.querySelector('b').textContent = c.n;
+    return li;
+  }));
+  if (!list.length) $('admClicks').innerHTML = '<li class="muted small">No clicks counted yet.</li>';
+}
+$('admRefresh').onclick = () => { loadAdmin(); loadClicks(); };
+$('admSearch').oninput = renderAdminUsers;
+$('admDays').onchange = loadClicks;
+$('admDefaultForm').onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    const r = await api('/api/admin/settings', { method: 'PUT', body: { defaultDeviceLimit: Number($('admDefault').value) } });
+    $('admDefaultMsg').textContent = `Saved: ${r.defaultDeviceLimit}.`; loadAdmin();
+  } catch (err) { $('admDefaultMsg').textContent = err.message; }
+};
+
+// ---------- Button clicks: anonymous counts for the admin ("most clicked") ----------
+// Only a stable button key (its id, or the tile/menu action) — never text the user typed, never who clicked.
+const TILE_NAMES = { playstop: 'Tile ⏹/▶', rec: 'Tile ● Record', talk: 'Tile 🗨 Talk', rotate: 'Tile ⟳ Rotate', sound: 'Tile 🔇 Sound', full: 'Tile ⛶ Full screen',
+  gear: 'Tile ⚙ Settings', flip: 'Tile 🔄 Switch camera', 'zoom-in': 'Tile 🔍 Zoom in', 'zoom-out': 'Tile 🔍 Zoom out', back: 'Tile 🔦 Back light',
+  front: 'Tile 💡 Front light', share: 'Tile 🔗 Share link', msg: 'Tile ⏰ Messages', loc: 'Tile 📍 Location', ring: 'Tile 🔔 Ring', vibrate: 'Tile 📳 Vibrate' };
+function buttonName(key) {
+  const [kind, k] = key.split(':');
+  if (kind === 'tile') return TILE_NAMES[k] || `Tile ${k}`;
+  if (kind === 'menu') return `⋮ menu: ${k}`;
+  if (kind === 'video') return k === 'click' ? 'Click on video (stop/resume)' : 'Double click on video (full screen)';
+  const id = kind === 'btn' ? k : key, el = document.getElementById(id);
+  const text = (el?.textContent || '').replace(/\s+/g, ' ').trim(), tip = el?.getAttribute('aria-label') || el?.title || '';
+  // Icon-only buttons (⚙, ⟳…) read better with their tooltip.
+  const label = (text.length > 3 ? text : [text, tip].filter(Boolean).join(' ')).slice(0, 50);
+  return label || id;
+}
+let clickCounts = {}, clickTimer = null;
+function countClick(key) {
+  if (!/^[a-z][a-z0-9:_-]{0,59}$/i.test(key)) return;
+  clickCounts[key] = (clickCounts[key] || 0) + 1;
+  clickTimer ||= setTimeout(flushClicks, 15000);
+}
+function flushClicks() {
+  clickTimer = null;
+  if (!Object.keys(clickCounts).length) return;
+  const body = JSON.stringify({ clicks: clickCounts }); clickCounts = {};
+  if (!navigator.sendBeacon?.('/api/track', new Blob([body], { type: 'application/json' }))) fetch('/api/track', { method: 'POST', headers: { 'content-type': 'application/json' }, body, keepalive: true }).catch(() => {});
+}
+document.addEventListener('click', (e) => {
+  const el = e.target.closest('button, a, [data-c], [data-act], summary');
+  if (!el || el.closest('#adminView')) return; // the admin's own clicks aren't product usage
+  const key = el.dataset.c ? `tile:${el.dataset.c}` : el.dataset.act ? `menu:${el.dataset.act}` : el.id ? `btn:${el.id}` : null;
+  if (key) countClick(key);
+}, true);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') flushClicks(); });
 
 // ---------- 🔗 Share links (owner): time-limited, no account needed ----------
 let shareCam = null;

@@ -19,6 +19,7 @@
       <a href="/signup" class="btn small-btn">Create account</a>
     </nav>
     <nav id="acct" hidden>
+      <a id="navAdmin" href="/admin" class="ghost-link" hidden>🛡 Admin</a>
       <a id="navHome" class="btn small-btn">Console</a>
       <a href="/account" id="navProfile" class="ghost-link" title="Your profile"><img id="navAvatar" class="avatar-img" alt="" referrerpolicy="no-referrer" hidden>👤 <span id="acctHandle"></span></a>
       <button id="navSignOut" class="ghost small-btn" type="button">Sign out</button>
@@ -112,6 +113,7 @@
   <!-- User home: /<handle> — devices as a video grid -->
   <main id="listView" class="wide-main" hidden>
     <div class="row-between"><h2>My devices</h2><div class="row"><button id="playAllBtn" class="ghost" hidden>▶ Play all</button><button id="addBtn">+ Add device</button></div></div>
+    <p id="limitNote" class="muted small" hidden></p>
     <div class="row-between push-row"><span class="alerts-head"><a id="pushStatus" href="#" class="muted small-inline push-status" title="Open alerts &amp; alert settings"></a><button id="alertsTotal" class="alert-badge" hidden title="Open alerts"></button></span><button id="pushBtn" class="ghost small-btn push-btn" hidden>🔔 Get alerts on this device</button></div>
     <ul id="camList" class="tiles"></ul>
     <p id="emptyMsg" class="muted">No devices yet. Tap <b>+ Add device</b>, then open vhmon on the spare phone and type the code.</p>
@@ -376,6 +378,27 @@
 
   </section>
 
+  <main id="adminView" class="admin" hidden>
+    <div class="row-between"><h2>🛡 Admin</h2><button id="admRefresh" class="ghost small-btn">↻ Refresh</button></div>
+    <div id="admTotals" class="adm-totals"></div>
+    <div class="card adm-settings">
+      <form id="admDefaultForm" class="row">
+        <label class="inline">Default device limit per user <input id="admDefault" type="number" min="0" max="1000" step="1" required></label>
+        <button>Save</button><span id="admDefaultMsg" class="muted small"></span>
+      </form>
+      <p class="muted small">Applies to everyone without their own limit. Admins have no limit. Existing devices are never removed.</p>
+    </div>
+    <div class="row-between"><h3>Users</h3><input id="admSearch" type="search" placeholder="Search email or handle" aria-label="Search users"></div>
+    <div class="adm-table-wrap"><table class="adm-table">
+      <thead><tr><th>User</th><th>Signed up</th><th>Last sign-in</th><th>Devices</th><th>Last device connection</th><th>Account</th><th>Can add devices</th><th>Device limit</th></tr></thead>
+      <tbody id="admUsers"></tbody>
+    </table></div>
+    <p id="admMsg" class="muted small" aria-live="polite"></p>
+    <div class="row-between"><h3>Most clicked buttons</h3>
+      <select id="admDays" aria-label="Period"><option value="1">Today</option><option value="7">7 days</option><option value="30" selected>30 days</option><option value="90">90 days</option></select></div>
+    <p class="muted small">Anonymous counts: which button, how often. No user or device is recorded.</p>
+    <ol id="admClicks" class="adm-clicks"></ol>
+  </main>
   <section id="guestView" class="guest" hidden>
     <div class="topbar"><span id="guestName"></span><span id="guestLeft" class="pill"></span></div>
     <ul id="guestTile" class="tiles guest-grid"></ul>

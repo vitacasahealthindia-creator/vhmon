@@ -47,17 +47,31 @@ app.get('/api/config', (_req, res) => res.json({
 
 // ---- account (signed-in user) -------------------------------------------------
 const bearer = (req) => (req.get('authorization') || '').replace(/^Bearer\s+/i, '') || null;
+const SUPPORT = 'WhatsApp +91 72592 55869 or vitacasahealthindia@gmail.com';
+const statusError = (st) => (st === 'paused' ? `Your account is paused. To use vhmon again, contact support: ${SUPPORT}.`
+  : `Your account is blocked. If you think this is a mistake, contact support: ${SUPPORT}.`);
 const signedIn = route(async (req, res, next) => {
   req.user = await db.userFromToken(bearer(req));
   if (!req.user) return res.status(401).json({ error: 'Please sign in again.' });
+  // Paused/blocked accounts can't sign in (Supabase ban) — and a session that was already open stops working too.
+  req.profile = await db.getProfileCached(req.user.id);
+  if (req.profile && req.profile.status !== 'active') return res.status(403).json({ error: statusError(req.profile.status), code: `account-${req.profile.status}` });
   next();
 });
+const adminOnly = route(async (req, res, next) => (req.profile?.is_admin ? next() : res.status(404).json({ error: 'Not found.' })));
+// How many devices a user may have: their own limit, or the admin's default (1 unless changed). Admins: no limit.
+async function deviceLimitOf(profile) {
+  if (profile?.is_admin) return null;
+  if (Number.isInteger(profile?.device_limit)) return profile.device_limit;
+  return Number(await db.getSetting('default_device_limit', 1)) || 0;
+}
 
 app.get('/api/me', signedIn, route(async (req, res) => {
   const profile = await db.getProfile(req.user.id);
   // New account: the handle comes from the email (no "pick a handle" step).
   const handle = profile?.handle || (req.user.email ? (await db.autoHandle(req.user.id, req.user.email)).handle : null);
-  res.json({ email: req.user.email, handle });
+  res.json({ email: req.user.email, handle, isAdmin: profile?.is_admin === true,
+    canAddDevices: profile?.can_add_devices !== false, deviceLimit: await deviceLimitOf(profile) });
 }));
 
 // DPDP Act / Play policy: users can delete their account and all its data.
@@ -96,6 +110,11 @@ app.get('/api/cameras', signedIn, route(async (req, res) => {
 app.post('/api/cameras', signedIn, limits.limit(limits.newCodePerUser, (req) => req.user.id), route(async (req, res) => {
   const profile = await db.getProfile(req.user.id);
   if (!profile?.handle) throw new db.UserError('Choose your handle first.', 409);
+  if (!profile.is_admin) {
+    if (profile.can_add_devices === false) throw new db.UserError(`Adding devices is paused for your account. Contact support: ${SUPPORT}.`, 403);
+    const max = await deviceLimitOf(profile), have = (await db.listCameras(req.user.id)).length;
+    if (have >= max) throw new db.UserError(`Your account can have ${max} device${max === 1 ? '' : 's'}. To add more, contact support: ${SUPPORT}.`, 403);
+  }
   const cam = await db.createCamera(req.user.id, req.body || {});
   const pair = await db.newPairCode(req.user.id, cam.id);
   res.status(201).json({ ...withStatus(cam, profile.handle), pairCode: pair.code, expiresInSec: pair.expiresInSec });
@@ -278,6 +297,67 @@ app.get('/healthz/full', async (_req, res) => {
   });
 });
 
+// ---- admin (superuser only: profiles.is_admin, set in the database) ----
+app.get('/api/admin/overview', signedIn, adminOnly, route(async (req, res) => {
+  const rows = await db.adminUsers();
+  const defaultLimit = Number(await db.getSetting('default_device_limit', 1)) || 0;
+  const users = rows.map(({ user: u, profile: p, cameras }) => ({
+    id: u.id, email: u.email, handle: p?.handle || null, createdAt: u.created_at, lastSignInAt: u.last_sign_in_at || null,
+    provider: u.app_metadata?.provider || null, isAdmin: p?.is_admin === true, status: p?.status || 'active',
+    canAddDevices: p?.can_add_devices !== false, deviceLimit: Number.isInteger(p?.device_limit) ? p.device_limit : null,
+    devices: cameras.map((c) => ({ id: c.id, name: c.name, paired: !!c.paired_at, live: cameraSockets.has(c.id),
+      streaming: cameraState.get(c.id)?.streaming === true, lastSeenAt: cameraSockets.has(c.id) ? new Date().toISOString() : c.last_seen_at, createdAt: c.created_at })),
+  }));
+  const devices = users.flatMap((u) => u.devices);
+  res.set('Cache-Control', 'no-store').json({
+    defaultDeviceLimit: defaultLimit,
+    totals: { users: users.length, devices: devices.length, paired: devices.filter((d) => d.paired).length, live: devices.filter((d) => d.live).length,
+      streaming: devices.filter((d) => d.streaming).length, viewers: [...viewerSockets.values()].reduce((n, m) => n + m.size, 0),
+      paused: users.filter((u) => u.status === 'paused').length, blocked: users.filter((u) => u.status === 'blocked').length },
+    users,
+  });
+}));
+app.patch('/api/admin/users/:id', signedIn, adminOnly, route(async (req, res) => {
+  const id = String(req.params.id);
+  if (!/^[0-9a-f-]{36}$/i.test(id)) return res.status(404).json({ error: 'User not found.' });
+  const b = req.body || {};
+  if (id === req.user.id && b.status && b.status !== 'active') return res.status(400).json({ error: "You can't pause or block yourself." });
+  const p = await db.adminUpdateUser(id, { status: b.status, canAddDevices: b.canAddDevices, deviceLimit: b.deviceLimit });
+  // Paused/blocked: cut off their open live views right away (their phones stay paired; share links stop working).
+  if (p.status !== 'active') for (const m of viewerSockets.values()) for (const v of m.values()) if (v.ownerId === id) v.close(4401, 'account ' + p.status);
+  res.json({ ok: true, status: p.status, canAddDevices: p.can_add_devices, deviceLimit: p.device_limit });
+}));
+app.put('/api/admin/settings', signedIn, adminOnly, route(async (req, res) => {
+  const n = req.body?.defaultDeviceLimit;
+  if (!(Number.isInteger(n) && n >= 0 && n <= 1000)) return res.status(400).json({ error: 'Default device limit: a whole number 0–1000.' });
+  await db.setSetting('default_device_limit', n);
+  res.json({ ok: true, defaultDeviceLimit: n });
+}));
+app.get('/api/admin/clicks', signedIn, adminOnly, route(async (req, res) => {
+  const days = [1, 7, 30, 90].includes(Number(req.query.days)) ? Number(req.query.days) : 30;
+  const pending = Object.entries(clickBuf[today()] || {}).map(([button, n]) => ({ button, n }));
+  const top = await db.topClicks(days);
+  for (const p of pending) { const t = top.find((x) => x.button === p.button); if (t) t.n += p.n; else top.push({ ...p }); }
+  res.set('Cache-Control', 'no-store').json(top.sort((a, b) => b.n - a.n).slice(0, 50));
+}));
+
+// ---- anonymous button-click counts (no user, no device, no URL): batched by the browser, saved once a minute ----
+const today = () => new Date().toISOString().slice(0, 10);
+let clickBuf = {}; // day -> { button: n }
+const BUTTON_RE = /^[a-z][a-z0-9:_-]{0,59}$/i;
+app.post('/api/track', limits.limit(limits.trackPerIp), (req, res) => {
+  const c = req.body?.clicks;
+  if (c && typeof c === 'object') {
+    const day = today(), b = (clickBuf[day] ||= {});
+    for (const [k, v] of Object.entries(c).slice(0, 40)) if (BUTTON_RE.test(k) && Number.isInteger(v) && v > 0 && v <= 200) b[k] = (b[k] || 0) + v;
+  }
+  res.status(204).end();
+});
+setInterval(async () => {
+  const buf = clickBuf; clickBuf = {};
+  for (const [day, counts] of Object.entries(buf)) await db.trackClicks(day, counts).catch((e) => console.error('track:', e.message));
+}, 60_000).unref();
+
 // ---- share links: watch/listen/talk on one camera without an account, until the link expires ----
 const SHARE_HOURS = [1, 6, 24, 72, 168, 720];
 const shareOut = (r) => ({ id: r.id, label: r.label, createdAt: r.created_at, expiresAt: r.expires_at });
@@ -307,7 +387,8 @@ app.delete('/api/cameras/:id/shares/:shareId', signedIn, route(async (req, res) 
 app.get('/api/share/:token', route(async (req, res) => {
   if (!limits.shareLookupPerIp.hit(limits.ipOf(req))) return res.status(429).json({ error: 'Too many tries. Please wait a bit.' });
   const sh = await db.shareFromToken(req.params.token);
-  const cam = sh && await db.getCamera(sh.camera_id);
+  let cam = sh && await db.getCamera(sh.camera_id);
+  if (cam && ((await db.getProfileCached(cam.owner_id))?.status || 'active') !== 'active') cam = null; // owner paused/blocked
   if (!cam) return res.status(404).json({ error: 'This link has expired or was turned off.' });
   const pub = db.publicCamera(cam);
   res.set('Cache-Control', 'no-store').json({ cameraId: cam.id, name: pub.name, persona: { icon: pub.persona.icon }, rotation: pub.settings?.rotation || 0, expiresAt: sh.expires_at });
@@ -360,6 +441,8 @@ wss.on('connection', async (ws, req) => {
       if (msg?.type === 'auth' && msg.share) { // a guest with a share link
         const sh = await db.shareFromToken(msg.share);
         if (!sh || sh.camera_id !== cameraId) return ws.close(4403, 'link expired');
+        const ownerCam = await db.getCamera(cameraId);
+        if (!ownerCam || ((await db.getProfileCached(ownerCam.owner_id))?.status || 'active') !== 'active') return ws.close(4403, 'link expired');
         ws.share = { id: sh.id };
         // Cut the guest off when the link runs out (timers cap at ~24 days; the link is re-checked on reconnect).
         const left = new Date(sh.expires_at) - Date.now();
@@ -370,6 +453,9 @@ wss.on('connection', async (ws, req) => {
       }
       const user = msg?.type === 'auth' ? await db.userFromToken(msg.token) : null;
       if (!user || !(await db.getOwnedCamera(user.id, cameraId))) return ws.close(4401, 'unauthorized');
+      const prof = await db.getProfileCached(user.id);
+      if (prof && prof.status !== 'active') return ws.close(4401, 'account ' + prof.status);
+      ws.ownerId = user.id;
       if (ws.readyState === 1) onViewer(ws, cameraId);
     } else ws.close(4400, 'bad role');
   } catch (e) {
@@ -464,6 +550,7 @@ async function onCamera(ws, cameraId) {
   const old = cameraSockets.get(cameraId);
   if (old) old.close(4409, 'replaced');
   cameraSockets.set(cameraId, ws);
+  db.touchCamera(cameraId).catch(() => {}); // "last connected" for the admin page
   cameraState.delete(cameraId); // until the phone reports, viewers treat an online camera as streaming (older apps)
   // Current name, persona, settings and consent, so the phone stays in sync with the account.
   db.getCamera(cameraId, { fresh: true }).then((cam) => cam && send(ws, configFor(cam))).catch(() => {});
@@ -497,6 +584,7 @@ async function onCamera(ws, cameraId) {
   ws.on('close', () => {
     if (cameraSockets.get(cameraId) !== ws) return;
     cameraSockets.delete(cameraId);
+    db.touchCamera(cameraId).catch(() => {});
     cameraState.delete(cameraId);
     for (const v of viewersOf(cameraId).values()) send(v, { type: 'camera-status', online: false, state: null });
   });
