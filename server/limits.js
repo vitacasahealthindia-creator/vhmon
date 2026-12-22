@@ -40,6 +40,7 @@ module.exports = {
   pairFailsGlobal: new Limiter(300, 10 * 60_000),
   apiPerIp: new Limiter(600, 60_000),          // any /api call: 600 per minute per IP
   wsPerIp: new Limiter(60, 60_000),
+  reportPerIp: new Limiter(20, 60_000),          // browser failure reports per IP per minute
   trackPerIp: new Limiter(30, 60_000),           // click-count batches per IP per minute
   shareLookupPerIp: new Limiter(60, 10 * 60_000), // opening share links (guessing a 192-bit secret is hopeless anyway)
   shareCreatePerUser: new Limiter(30, 60 * 60_000),            // new WebSocket connections per IP per minute

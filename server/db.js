@@ -375,7 +375,12 @@ async function topClicks(days) {
   return [...sum].map(([button, n]) => ({ button, n })).sort((a, b) => b.n - a.n);
 }
 
+// Health checks for the monitoring page.
+async function pingDb() { must(await sb.from('app_settings').select('key').limit(1)); }
+async function pingAuth() { const { error } = await sb.auth.admin.listUsers({ page: 1, perPage: 1 }); if (error) throw error; }
+
 module.exports = {
+  pingDb, pingAuth,
   getProfileCached, forgetProfile, getSetting, setSetting, touchCamera, adminUsers, adminUpdateUser, trackClicks, topClicks,
   createShare, listShares, revokeShare, shareFromToken, autoHandle,
   deleteAccount, setPolicy, addAlert, listAlerts, openAlertCounts, ackAlert,

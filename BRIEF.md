@@ -37,6 +37,12 @@ v1 turns that phone into a camera that the caregiver can watch live, from anywhe
   **pause adding devices** and a **device limit**; the **default device limit** (1, changeable) applies to everyone
   without their own; admins have no limit; existing devices are never removed. **Most clicked buttons**: anonymous
   counts per button per day (no user, device or URL recorded).
+- `/admin/monitor`: **Monitoring** (superuser). Every moving part — server (uptime, CPU, memory, event-loop delay),
+  database, sign-in service, TURN relay, web push (checked every minute, TURN every 5) with latency and uptime; live
+  connections; every phone (online/streaming/viewers, battery, temperature, network, memory, app version, last seen,
+  problems: offline, hot, low battery, not charging, failed viewer connections); every API endpoint (calls, server/client
+  errors, p50/p95, last error); and **failures by user** (server errors, live-video failures, browser errors, push).
+  Browsers report their own failures (throttled; no page content). In memory: resets when the server restarts.
 - `/s/<link>`: a **share link** for one device, made from ⚙ or ⋮ (1 h … 30 days, optional label, revocable). No account
   needed: watch, listen, two-way talk, turn the camera on — nothing else (no stop, settings, alerts, battery, location,
   reminders). Only a hash is stored; guests are cut off at expiry or revoke.

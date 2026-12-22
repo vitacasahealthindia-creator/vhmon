@@ -1,6 +1,6 @@
 // vhmon web app: sign-in, cameras per account (/<handle>/<slug>), personas, live view, talk-back, local recording.
 const $ = (id) => document.getElementById(id);
-const VIEWS = ['loading', 'landingView', 'authView', 'handleView', 'listView', 'accountView', 'liveView', 'alertsView', 'guestView', 'adminView', 'notFoundView'];
+const VIEWS = ['loading', 'landingView', 'authView', 'handleView', 'listView', 'accountView', 'liveView', 'alertsView', 'guestView', 'adminView', 'monitorView', 'notFoundView'];
 const show = (id) => { if (id !== 'listView') closeTiles(); for (const v of VIEWS) $(v).hidden = v !== id; window.scrollTo(0, 0); };
 const wsUrl = (q) => `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?${new URLSearchParams(q)}`;
 document.querySelectorAll('.origin').forEach((e) => { e.textContent = location.host; });
@@ -49,7 +49,7 @@ function route() { routing = routing.then(doRoute, doRoute); return routing; }
 let accountMsg = '';
 const bannedMsg = (m) => (/banned/i.test(m || '') ? 'This account is paused or blocked. Contact support: WhatsApp +91 72592 55869 or vitacasahealthindia@gmail.com.' : m);
 async function doRoute() {
-  closeLive(); closeAlertsPage(); hideMenu(); closeGuest();
+  closeLive(); closeAlertsPage(); hideMenu(); closeGuest(); closeMonitor();
   const path = location.pathname.replace(/\/+$/, '') || '/';
   const sm = path.match(/^\/s\/([A-Za-z0-9_-]{32})$/);
   if (sm) { renderNav(); return openGuest(sm[1]); } // share link: no account needed
@@ -82,6 +82,7 @@ async function doRoute() {
   }
   if (path === '/account') return renderAccount();
   if (path === '/admin') { if (!me.isAdmin) return show('notFoundView'); return openAdmin(); }
+  if (path === '/admin/monitor') { if (!me.isAdmin) return show('notFoundView'); return openMonitor(); }
   const m = path.match(/^\/([^/]+)(?:\/([^/]+)(\/alerts)?)?$/);
   if (m && !m[2]) {
     if (m[1].toLowerCase() !== me.handle) return show('notFoundView');
@@ -366,6 +367,7 @@ class TileLive {
     pc.onconnectionstatechange = () => {
       if (this.pc !== pc) return;
       this.connected = pc.connectionState === 'connected';
+      if (pc.connectionState === 'failed') report('webrtc-failed', `${this.cam.share ? 'share link' : 'tile'} · ${this.cam.name}`, 'live video connection failed; retrying');
       if (pc.connectionState === 'failed') setTimeout(() => { if (this.pc === pc) { this.teardown(); this.apply(); } }, 1500);
       this.render();
     };
@@ -1032,7 +1034,7 @@ async function startPeer() {
     if (pc !== p) return;
     const s = p.connectionState;
     if (s === 'connected') setState('Live', 'ok');
-    else if (s === 'failed') { setState('Reconnecting…'); setTimeout(() => { if (pc === p && isStreaming()) { pc = null; p.close(); startPeer(); } }, 1500); }
+    else if (s === 'failed') { report('webrtc-failed', `device page · ${current?.name || ''}`, 'live video connection failed; reconnecting'); setState('Reconnecting…'); setTimeout(() => { if (pc === p && isStreaming()) { pc = null; p.close(); startPeer(); } }, 1500); }
     else if (s === 'disconnected') setState('Weak network…');
   };
   watchStats(p);
@@ -1198,6 +1200,90 @@ const liveRec = makeRecorder(() => $('video').srcObject, () => current?.name, ()
 const stopRecording = () => liveRec.stop();
 $('recBtn').onclick = () => liveRec.toggle();
 window.addEventListener('beforeunload', (e) => { if (recorders.size) { e.preventDefault(); e.returnValue = ''; } });
+
+// ---------- Failure reports to the admin's Monitoring page (throttled; never page content or typed text) ----------
+const reported = new Map(); let reportsLeft = 20;
+async function report(kind, where, detail) {
+  const key = `${kind}|${where}`;
+  if (reportsLeft <= 0 || Date.now() - (reported.get(key) || 0) < 60_000) return;
+  reported.set(key, Date.now()); reportsLeft--;
+  const tok = me ? await token().catch(() => null) : null;
+  fetch('/api/client-report', { method: 'POST', keepalive: true,
+    headers: { 'content-type': 'application/json', ...(tok ? { authorization: `Bearer ${tok}` } : {}) },
+    body: JSON.stringify({ kind, where: String(where).slice(0, 120), detail: String(detail || '').slice(0, 300), guest: !!guest }) }).catch(() => {});
+}
+window.addEventListener('error', (e) => report('js-error', `${location.pathname.split('/').length > 2 ? 'device page' : 'page'} ${(e.filename || '').split('/').pop()}:${e.lineno}`, e.message));
+window.addEventListener('unhandledrejection', (e) => report('js-error', 'promise', String(e.reason?.message || e.reason).slice(0, 200)));
+
+// ---------- 📈 Monitoring (admin) ----------
+let monTimer = null, monData = null;
+function closeMonitor() { clearInterval(monTimer); monTimer = null; }
+async function openMonitor() {
+  document.title = 'Monitoring · vhmon';
+  show('monitorView');
+  await loadMonitor();
+  closeMonitor(); monTimer = setInterval(() => { if ($('monAuto').checked && !document.hidden) loadMonitor(); }, 10_000);
+}
+const dot = (st) => `<span class="mon-dot ${st}" title="${st}"></span>`;
+const esc = (x) => String(x ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const fmtUp = (sec) => (sec < 3600 ? `${Math.round(sec / 60)} min` : sec < 172800 ? `${Math.floor(sec / 3600)} h ${Math.round((sec % 3600) / 60)} min` : `${Math.round(sec / 86400)} days`);
+async function loadMonitor(recheck = false) {
+  try { monData = await api(`/api/admin/monitor${recheck ? '?recheck=1' : ''}`); } catch (err) { $('monMeta').textContent = err.message; return; }
+  const d = monData, p = d.process;
+  // Moving parts
+  const procSt = p.eventLoopP99Ms > 200 || p.cpuPct > 85 ? 'warn' : 'ok';
+  const parts = [
+    { st: procSt, name: 'Server (Render)', lines: [`up ${fmtUp(p.uptimeSec)} · ${d.commit || 'local'} · Node ${p.node}`, `CPU ${p.cpuPct}% · memory ${p.rssMb} MB (heap ${p.heapUsedMb}/${p.heapTotalMb})`, `responsiveness: event loop p99 ${p.eventLoopP99Ms} ms · load ${p.loadAvg.join(' / ')}`] },
+    ...d.deps.map((x) => ({ st: !x.ok ? 'fail' : x.note ? 'warn' : x.ms > 1500 ? 'warn' : 'ok', name: x.label,
+      lines: [x.ok ? `answered in ${x.ms} ms` : `FAILING: ${x.err}`, x.note || `uptime ${x.uptimePct ?? '–'}% (last ${x.history.length} checks)`, `checked ${fmtWhen(new Date(x.at).toISOString())}`],
+      spark: x.history })),
+    { st: 'ok', name: 'Live connections', lines: [`${d.ws.live.phones} phones · ${d.ws.live.viewers} viewers · ${d.ws.live.guests} guests`, `push sent ${d.push.sent} · failed ${d.push.failed} · expired ${d.push.gone}`] },
+  ];
+  $('monParts').innerHTML = parts.map((x) => `<div class="card mon-part ${x.st}"><div class="row-between"><b>${dot(x.st)} ${esc(x.name)}</b></div>
+    ${x.lines.map((l) => `<div class="muted small">${esc(l)}</div>`).join('')}
+    ${x.spark ? `<div class="mon-spark">${x.spark.map((ms) => `<i class="${ms < 0 ? 'bad' : ''}" style="height:${ms < 0 ? 100 : Math.max(8, Math.min(100, ms / 15))}%"></i>`).join('')}</div>` : ''}</div>`).join('');
+  // Phones
+  const ph = d.phones;
+  $('monPhonesSum').textContent = `${ph.filter((x) => x.live).length} online of ${ph.filter((x) => x.status !== 'idle').length} paired · ${ph.filter((x) => x.status === 'fail').length} failing · ${ph.filter((x) => x.status === 'warn').length} warnings`;
+  const show = $('monPhoneShow').value;
+  const shown = ph.filter((x) => show === 'all' || (show === 'online' ? x.live : x.status === 'fail' || x.status === 'warn'));
+  $('monPhones').innerHTML = shown.slice(0, 200).map((x) => { const i = x.info; return `<tr class="${x.status}"><td>${dot(x.status)}</td>
+    <td><b>${esc(x.name)}</b><br><span class="muted small">${esc(i?.device || '')}</span></td><td class="small">${esc(x.owner)}</td>
+    <td class="small">${x.live ? `online${x.streaming ? ' · streaming' : ''}${x.watching ? ' · watching' : ''}${x.viewers ? ` · ${x.viewers} viewer${x.viewers > 1 ? 's' : ''}` : ''}` : 'offline'}</td>
+    <td class="small">${i ? `${i.battery}%${i.charging ? ' ⚡' : ''}` : '–'}</td><td class="small">${i ? `${i.tempC}°C` : '–'}</td><td class="small">${esc(i?.network || '–')}</td>
+    <td class="small">${i ? `${i.pssMb} MB · free ${i.availMb}` : '–'}</td><td class="small">${esc(i?.app || '–')}</td>
+    <td class="small">${x.live ? 'now' : fmtWhen(x.lastSeenAt)}</td>
+    <td class="small">${x.issues.map((s) => `<span class="mon-tag ${s.level}">${esc(s.text.replace(/since (\S+)/, (m, t) => `since ${fmtWhen(t)}`))}</span>`).join(' ') || '—'}</td></tr>`; }).join('')
+    || `<tr><td colspan="11" class="muted">${show === 'problems' ? 'No phone problems. 🎉' : 'No devices.'}</td></tr>`;
+  // Endpoints
+  $('monEndpoints').innerHTML = d.endpoints.map((e) => `<tr class="${e.status}"><td>${dot(e.status === 'slow' ? 'warn' : e.status)}</td><td class="mono small">${esc(e.route)}</td>
+    <td>${e.calls}</td><td class="${e.serverErrors ? 'bad-text' : ''}">${e.serverErrors}</td><td class="muted">${e.clientErrors}</td>
+    <td class="small">${e.p50 ?? '–'} ms</td><td class="small">${e.p95 ?? '–'} ms</td>
+    <td class="small">${e.last5xx ? `${fmtWhen(new Date(e.last5xx.at).toISOString())}: ${esc(e.last5xx.detail || e.last5xx.status)}` : '—'}</td></tr>`).join('') || '<tr><td colspan="8" class="muted">No calls yet.</td></tr>';
+  renderFailures();
+  // WebSocket
+  const kv = (o) => Object.entries(o).map(([k, v]) => `${esc(k)}: <b>${v}</b>`).join(' · ') || '—';
+  $('monWs').innerHTML = `<div>Opened since start: ${kv(d.ws.opened)}</div><div>Refused at sign-in: ${kv(d.ws.authFailed)}</div><div class="muted">Closed (role + code): ${kv(d.ws.closes)}</div>`;
+  // Overall
+  const bad = parts.filter((x) => x.st === 'fail').length + ph.filter((x) => x.status === 'fail').length + d.endpoints.filter((e) => e.status === 'fail').length;
+  const warn = parts.filter((x) => x.st === 'warn').length + ph.filter((x) => x.status === 'warn').length + d.endpoints.filter((e) => e.status === 'slow').length;
+  Object.assign($('monOverall'), { textContent: bad ? `● ${bad} failing` : warn ? `● ${warn} warnings` : '● All good', className: `pill ${bad ? 'bad' : warn ? 'warnpill' : 'ok'}` });
+  $('monMeta').textContent = `Updated ${new Date(d.now).toLocaleTimeString()}${$('monAuto').checked ? ' · refreshes every 10 s' : ''}`;
+}
+function renderFailures() {
+  if (!monData) return;
+  const k = $('monKind').value, w = $('monWho').value.trim().toLowerCase();
+  const list = monData.failures.filter((f) => (!k || f.kind === k) && (!w || (f.who || '').toLowerCase().includes(w)));
+  const users = new Set(monData.failures.filter((f) => f.who).map((f) => f.who));
+  $('monFailSum').textContent = `${monData.failures.length} recent · ${users.size} user${users.size === 1 ? '' : 's'} affected`;
+  const KN = { api: 'API', webrtc: 'Live video', ws: 'Connection', browser: 'Browser', push: 'Push', dependency: 'Dependency' };
+  $('monFailures').innerHTML = list.map((f) => `<tr><td class="small" title="${new Date(f.at).toLocaleString()}">${fmtWhen(new Date(f.at).toISOString())}</td>
+    <td class="small">${esc(f.who || '—')}</td><td class="small"><span class="mon-tag fail">${KN[f.kind] || esc(f.kind)}</span></td>
+    <td class="small mono">${esc(f.where)}</td><td class="small">${esc(f.detail)}</td></tr>`).join('') || '<tr><td colspan="5" class="muted">No failures. 🎉</td></tr>';
+}
+$('monRecheck').onclick = () => loadMonitor(true);
+$('monPhoneShow').onchange = () => loadMonitor();
+$('monKind').onchange = renderFailures; $('monWho').oninput = renderFailures;
 
 // ---------- 🛡 Admin (superuser only; the server checks it too) ----------
 let admData = null;

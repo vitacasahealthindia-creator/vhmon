@@ -379,7 +379,7 @@
   </section>
 
   <main id="adminView" class="admin" hidden>
-    <div class="row-between"><h2>🛡 Admin</h2><button id="admRefresh" class="ghost small-btn">↻ Refresh</button></div>
+    <div class="row-between"><h2>🛡 Admin</h2><div class="row"><a href="/admin/monitor" class="btn ghost small-btn" id="admMonLink">📈 Monitoring</a><button id="admRefresh" class="ghost small-btn">↻ Refresh</button></div></div>
     <div id="admTotals" class="adm-totals"></div>
     <div class="card adm-settings">
       <form id="admDefaultForm" class="row">
@@ -398,6 +398,32 @@
       <select id="admDays" aria-label="Period"><option value="1">Today</option><option value="7">7 days</option><option value="30" selected>30 days</option><option value="90">90 days</option></select></div>
     <p class="muted small">Anonymous counts: which button, how often. No user or device is recorded.</p>
     <ol id="admClicks" class="adm-clicks"></ol>
+  </main>
+<main id="monitorView" class="admin monitor" hidden>
+    <div class="row-between"><h2><a href="/admin" class="ghost-link">🛡 Admin</a> › 📈 Monitoring</h2>
+      <div class="row"><span id="monOverall" class="pill"></span><label class="inline check small"><input id="monAuto" type="checkbox" checked> auto-refresh</label>
+        <button id="monRecheck" class="ghost small-btn">↻ Re-check now</button></div></div>
+    <p id="monMeta" class="muted small"></p>
+    <h3>Moving parts</h3>
+    <div id="monParts" class="mon-parts"></div>
+    <div class="row-between"><h3>Phones <span id="monPhonesSum" class="muted small-inline"></span></h3>
+      <select id="monPhoneShow" aria-label="Which phones"><option value="problems">Problems only</option><option value="online">Online</option><option value="all">All</option></select></div>
+    <div class="adm-table-wrap"><table class="adm-table mon-table">
+      <thead><tr><th></th><th>Device</th><th>Owner</th><th>Now</th><th>Battery</th><th>Temp</th><th>Network</th><th>Memory</th><th>App</th><th>Last seen</th><th>Issues</th></tr></thead>
+      <tbody id="monPhones"></tbody></table></div>
+    <h3>Endpoints <span class="muted small-inline">since the server started</span></h3>
+    <div class="adm-table-wrap"><table class="adm-table mon-table">
+      <thead><tr><th></th><th>Endpoint</th><th>Calls</th><th>Server errors</th><th>Client errors</th><th>p50</th><th>p95</th><th>Last server error</th></tr></thead>
+      <tbody id="monEndpoints"></tbody></table></div>
+    <div class="row-between"><h3>Failures by user <span id="monFailSum" class="muted small-inline"></span></h3>
+      <div class="row"><select id="monKind" aria-label="Kind"><option value="">All kinds</option><option value="api">API</option><option value="webrtc">Live video</option><option value="ws">Connection</option><option value="browser">Browser</option><option value="push">Push</option><option value="dependency">Dependency</option></select>
+        <input id="monWho" type="search" placeholder="Filter by user" aria-label="Filter by user"></div></div>
+    <div class="adm-table-wrap"><table class="adm-table mon-table">
+      <thead><tr><th>When</th><th>User</th><th>Kind</th><th>Where</th><th>What</th></tr></thead>
+      <tbody id="monFailures"></tbody></table></div>
+    <h3>Connection channel (WebSocket)</h3>
+    <div id="monWs" class="mon-ws small"></div>
+    <p class="muted small">Numbers are kept in memory and start again when the server restarts. Checks run every minute (TURN every 5 minutes).</p>
   </main>
   <section id="guestView" class="guest" hidden>
     <div class="topbar"><span id="guestName"></span><span id="guestLeft" class="pill"></span></div>

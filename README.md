@@ -68,6 +68,8 @@ API (browser sends `Authorization: Bearer <Supabase access token>`):
 | `GET /api/me` · `PUT /api/me/handle {handle}` | account; the first `GET` sets the handle from the email (suffix 2, 3… if taken); set once |
 | `GET/POST /api/cameras/:id/shares {hours: 1·6·24·72·168·720, label}` · `DELETE …/shares/:shareId` | share links (secret shown once as `/s/<token>`; only its hash is stored, table `share_links`) |
 | `GET /api/admin/overview` · `PATCH /api/admin/users/:id {status, canAddDevices, deviceLimit}` · `PUT /api/admin/settings {defaultDeviceLimit}` · `GET /api/admin/clicks?days=` | superuser only (`profiles.is_admin`); others get 404 |
+| `GET /api/admin/monitor[?recheck=1]` | superuser: process stats, dependency checks, endpoints, phones, WebSocket stats, recent failures (`server/monitor.js`, in memory) |
+| `POST /api/client-report {kind, where, detail}` (auth optional) | browsers report JS errors and failed live connections for the Monitoring page |
 | `POST /api/track {clicks:{key:n}}` (no auth) | anonymous button-click counts, saved per day in `ui_clicks` |
 | `GET /api/share/:token` (no auth) | a guest's view of a live link: camera name, icon, rotation, expiry. Guests then use `/ws` with `{type:'auth', share}` and `/api/ice` with `x-share`; they may only send `camera: true` and get a trimmed state (no info, alerts, reminders) |
 | `GET /api/cameras` · `POST /api/cameras {name, slug?, persona:{type,name}}` | list (with `online`, `streaming`, `phone:{battery, charging, tempC, network, at}`) / add (returns a `pairCode`) |

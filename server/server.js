@@ -23,7 +23,9 @@ const VAPID_PRIVATE_KEY = process.env.VAPID_PRIVATE_KEY || '';
 const pushReady = !!(VAPID_PUBLIC_KEY && VAPID_PRIVATE_KEY);
 if (pushReady) webpush.setVapidDetails(process.env.VAPID_SUBJECT || 'https://vhmon.onrender.com', VAPID_PUBLIC_KEY, VAPID_PRIVATE_KEY);
 
+const monitor = require('./monitor');
 const app = express();
+app.use(monitor.http); // per-endpoint calls, errors, latency (admin → Monitoring)
 app.use(express.json({ limit: '32kb' }));
 app.use('/api', limits.limit(limits.apiPerIp));
 app.use(express.static(WEB));
@@ -34,6 +36,7 @@ app.get('/vendor/supabase.js', (_req, res) => res.sendFile(require.resolve('@sup
 const route = (fn) => (req, res, next) => Promise.resolve(fn(req, res, next)).catch((e) => {
   if (e instanceof db.UserError) return res.status(e.status).json({ error: e.message });
   console.error(req.method, req.path, e.message || e);
+  res.locals.err = String(e.message || e).slice(0, 200); // shown to the admin on the Monitoring page
   res.status(500).json({ error: 'Something went wrong. Try again.' });
 });
 
@@ -341,6 +344,68 @@ app.get('/api/admin/clicks', signedIn, adminOnly, route(async (req, res) => {
   res.set('Cache-Control', 'no-store').json(top.sort((a, b) => b.n - a.n).slice(0, 50));
 }));
 
+// ---- monitoring (admin → Monitoring) ----
+monitor.addProbe('database', 'Database (Supabase Postgres)', 60_000, () => db.pingDb());
+monitor.addProbe('auth', 'Sign-in service (Supabase Auth)', 60_000, () => db.pingAuth());
+monitor.addProbe('turn', 'TURN relay (Cloudflare)', 5 * 60_000, async () => {
+  if (!CF_TURN_KEY_ID || !CF_TURN_API_TOKEN) return 'not configured: STUN only (some networks will fail)';
+  const ice = await cloudflareIce(); if (!ice?.length) throw new Error('no ICE servers returned');
+});
+monitor.addProbe('push', 'Web push (VAPID)', 60_000, async () => { if (!pushReady) throw new Error('VAPID keys not set: alerts can\'t reach closed browsers'); });
+
+// Browsers report what failed on their side (JS errors, live connections that wouldn't connect). Signed in or not.
+app.post('/api/client-report', limits.limit(limits.reportPerIp), route(async (req, res) => {
+  const b = req.body || {};
+  const kinds = { 'js-error': 'browser', 'webrtc-failed': 'webrtc', 'ws-failed': 'ws', 'media-failed': 'browser' };
+  if (!kinds[b.kind]) return res.status(204).end();
+  const user = await db.userFromToken(bearer(req)).catch(() => null);
+  monitor.failure({ userId: user?.id, who: user?.email || (b.guest ? 'guest (share link)' : 'signed-out visitor'), kind: kinds[b.kind],
+    where: String(b.where || '').slice(0, 120), detail: String(b.detail || '').slice(0, 300) });
+  res.status(204).end();
+}));
+
+app.get('/api/admin/monitor', signedIn, adminOnly, route(async (req, res) => {
+  if (req.query.recheck === '1') await monitor.runProbes(true);
+  const rows = await db.adminUsers();
+  const emailOf = new Map(rows.map((r) => [r.user.id, r.user.email]));
+  const versions = [...cameraInfo.values()].map((x) => x.info.app).filter(Boolean).sort();
+  const latestApp = versions[versions.length - 1] || null;
+  const phones = rows.flatMap((r) => r.cameras.map((c) => {
+    const live = cameraSockets.has(c.id), ci = cameraInfo.get(c.id), i = live ? ci?.info : null;
+    const issues = [];
+    if (c.paired_at && !live) issues.push({ level: 'fail', text: `offline${c.last_seen_at ? ` since ${new Date(c.last_seen_at).toISOString()}` : ''}` });
+    if (i) {
+      if (i.tempC >= 42 || i.thermal >= 3) issues.push({ level: 'fail', text: `hot ${i.tempC}°C` });
+      if (!i.charging && i.battery >= 0 && i.battery < 20) issues.push({ level: 'fail', text: `battery ${i.battery}% not charging` });
+      else if (!i.charging) issues.push({ level: 'warn', text: 'not charging' });
+      if (i.lowMemory) issues.push({ level: 'warn', text: 'phone low on memory' });
+      if (i.peerFails > 0) issues.push({ level: 'warn', text: `${i.peerFails} viewer connection failure(s)` });
+      if (i.wsDrops > 2) issues.push({ level: 'warn', text: `${i.wsDrops} reconnects since app start` });
+      if (latestApp && i.app && i.app !== latestApp) issues.push({ level: 'warn', text: `old app ${i.app}` });
+      if (Date.now() - ci.at > 3 * 60_000) issues.push({ level: 'warn', text: 'no status for 3+ min' });
+    }
+    if (!c.paired_at) issues.push({ level: 'info', text: 'not paired' });
+    return { id: c.id, name: c.name, owner: emailOf.get(c.owner_id), live, streaming: cameraState.get(c.id)?.streaming === true,
+      watching: cameraState.get(c.id)?.watching === true, viewers: viewersOf(c.id).size, lastSeenAt: live ? new Date().toISOString() : c.last_seen_at,
+      info: i ? { battery: i.battery, charging: i.charging, tempC: i.tempC, thermal: i.thermal, pssMb: i.pssMb, availMb: i.availMb, network: i.network,
+        wsDrops: i.wsDrops, peerFails: i.peerFails, app: i.app, device: i.device, uptimeMin: i.uptimeMin, at: ci.at } : null,
+      status: issues.some((x) => x.level === 'fail') ? 'fail' : issues.some((x) => x.level === 'warn') ? 'warn' : c.paired_at ? 'ok' : 'idle', issues };
+  }));
+  const guests = [...viewerSockets.values()].reduce((n, m) => n + [...m.values()].filter((v) => v.share).length, 0);
+  const viewers = [...viewerSockets.values()].reduce((n, m) => n + m.size, 0) - guests;
+  res.set('Cache-Control', 'no-store').json({
+    now: Date.now(), commit: (process.env.RENDER_GIT_COMMIT || '').slice(0, 7) || null,
+    process: monitor.processStats(),
+    deps: Object.entries(monitor.deps).map(([name, d]) => ({ name, label: d.label, ok: d.ok, ms: d.ms, err: d.err, note: d.note, at: d.at,
+      uptimePct: d.history.length ? Math.round((100 * d.history.filter((h) => h.ok).length) / d.history.length) : null, history: d.history.map((h) => (h.ok ? h.ms : -1)) })),
+    ws: { live: { phones: cameraSockets.size, viewers, guests }, ...monitor.ws },
+    push: { configured: pushReady, ...monitor.push },
+    endpoints: monitor.endpoints(),
+    phones: phones.sort((a, b) => ({ fail: 0, warn: 1, ok: 2, idle: 3 }[a.status] - { fail: 0, warn: 1, ok: 2, idle: 3 }[b.status])),
+    failures: monitor.failures.slice(0, 150).map((f) => ({ ...f, who: f.who || (f.userId ? emailOf.get(f.userId) || f.userId : null) })),
+  });
+}));
+
 // ---- anonymous button-click counts (no user, no device, no URL): batched by the browser, saved once a minute ----
 const today = () => new Date().toISOString().slice(0, 10);
 let clickBuf = {}; // day -> { button: n }
@@ -423,7 +488,7 @@ const parse = (raw) => { try { return JSON.parse(raw); } catch { return null; } 
 
 wss.on('connection', async (ws, req) => {
   const ip = limits.clientIp(req.headers, req.socket.remoteAddress);
-  if (!limits.wsPerIp.hit(ip)) return ws.close(4429, 'too many connections');
+  if (!limits.wsPerIp.hit(ip)) { monitor.wsAuthFailed('too many connections'); return ws.close(4429, 'too many connections'); }
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
   ws.on('error', () => {});
@@ -434,13 +499,13 @@ wss.on('connection', async (ws, req) => {
     if (!db.configured) return ws.close(1013, 'accounts not configured');
     if (role === 'camera') {
       const cam = await db.getCamera(cameraId, { fresh: true });
-      if (!db.checkDevice(cam, url.searchParams.get('token'))) return ws.close(4401, 'unauthorized');
+      if (!db.checkDevice(cam, url.searchParams.get('token'))) { monitor.wsAuthFailed('phone: bad device token'); return ws.close(4401, 'unauthorized'); }
       if (ws.readyState === 1) onCamera(ws, cameraId);
     } else if (role === 'viewer') {
       const msg = await firstMessage(ws, 10_000);
       if (msg?.type === 'auth' && msg.share) { // a guest with a share link
         const sh = await db.shareFromToken(msg.share);
-        if (!sh || sh.camera_id !== cameraId) return ws.close(4403, 'link expired');
+        if (!sh || sh.camera_id !== cameraId) { monitor.wsAuthFailed('guest: link expired/invalid'); return ws.close(4403, 'link expired'); }
         const ownerCam = await db.getCamera(cameraId);
         if (!ownerCam || ((await db.getProfileCached(ownerCam.owner_id))?.status || 'active') !== 'active') return ws.close(4403, 'link expired');
         ws.share = { id: sh.id };
@@ -452,14 +517,15 @@ wss.on('connection', async (ws, req) => {
         return;
       }
       const user = msg?.type === 'auth' ? await db.userFromToken(msg.token) : null;
-      if (!user || !(await db.getOwnedCamera(user.id, cameraId))) return ws.close(4401, 'unauthorized');
+      if (!user || !(await db.getOwnedCamera(user.id, cameraId))) { monitor.wsAuthFailed('viewer: not signed in / not owner'); return ws.close(4401, 'unauthorized'); }
       const prof = await db.getProfileCached(user.id);
-      if (prof && prof.status !== 'active') return ws.close(4401, 'account ' + prof.status);
+      if (prof && prof.status !== 'active') { monitor.wsAuthFailed('viewer: account ' + prof.status); return ws.close(4401, 'account ' + prof.status); }
       ws.ownerId = user.id;
       if (ws.readyState === 1) onViewer(ws, cameraId);
     } else ws.close(4400, 'bad role');
   } catch (e) {
     console.error('ws auth failed:', e.message);
+    monitor.failure({ kind: 'ws', where: `/ws ${role}`, detail: e.message });
     ws.close(1011, 'server error');
   }
 });
@@ -540,13 +606,19 @@ async function pushToUser(userId, payload) {
   if (!pushReady) return;
   const subs = await db.pushSubscriptionsOf(userId);
   await Promise.all(subs.map((s) => webpush.sendNotification({ endpoint: s.endpoint, keys: { p256dh: s.p256dh, auth: s.auth } },
-    JSON.stringify(payload), { TTL: 3600, urgency: 'high' }).catch((e) => {
-    if (e.statusCode === 404 || e.statusCode === 410) db.dropPushEndpoint(s.endpoint); // browser unsubscribed
-    else console.error('push failed:', e.statusCode || e.message);
+    JSON.stringify(payload), { TTL: 3600, urgency: 'high' }).then(() => { monitor.push.sent++; }).catch((e) => {
+    if (e.statusCode === 404 || e.statusCode === 410) { monitor.push.gone++; db.dropPushEndpoint(s.endpoint); } // browser unsubscribed
+    else {
+      monitor.push.failed++;
+      console.error('push failed:', e.statusCode || e.message);
+      monitor.failure({ userId, kind: 'push', where: 'web push', detail: `${e.statusCode || ''} ${e.body || e.message || ''}`.trim() });
+    }
   })));
 }
 
 async function onCamera(ws, cameraId) {
+  monitor.wsOpened('camera');
+  ws.on('close', (code) => monitor.wsClosed('camera', code));
   const old = cameraSockets.get(cameraId);
   if (old) old.close(4409, 'replaced');
   cameraSockets.set(cameraId, ws);
@@ -567,6 +639,11 @@ async function onCamera(ws, cameraId) {
       raiseAlert(cameraId, msg.kind, String(msg.message || msg.kind).slice(0, 200)).catch((e) => console.error('alert:', e.message));
     }
     else if (msg.type === 'status' && msg.info && typeof msg.info === 'object') {
+      const prev = cameraInfo.get(cameraId)?.info;
+      if (prev && Number(msg.info.peerFails) > Number(prev.peerFails)) {
+        db.getCamera(cameraId).then((c) => monitor.failure({ userId: c?.owner_id, kind: 'webrtc', where: `phone "${c?.name || cameraId}"`,
+          detail: `${msg.info.peerFails - prev.peerFails} viewer connection(s) failed on the phone (network/TURN)` })).catch(() => {});
+      }
       cameraInfo.set(cameraId, { info: msg.info, at: Date.now() });
       for (const v of ownersOf(cameraId)) send(v, { type: 'camera-info', info: msg.info, at: Date.now() });
     }
@@ -625,6 +702,9 @@ function pickState(s) {
 
 function onViewer(ws, cameraId) {
   const viewerId = crypto.randomUUID();
+  const role = ws.share ? 'guest' : 'viewer';
+  monitor.wsOpened(role);
+  ws.on('close', (code) => monitor.wsClosed(role, code));
   if (!viewerSockets.has(cameraId)) viewerSockets.set(cameraId, new Map());
   viewerSockets.get(cameraId).set(viewerId, ws);
   send(ws, { type: 'hello', viewerId, online: cameraSockets.has(cameraId), state: stateFor(ws, cameraState.get(cameraId) || null) });
