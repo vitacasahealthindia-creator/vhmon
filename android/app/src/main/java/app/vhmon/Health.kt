@@ -75,6 +75,49 @@ class Health(private val ctx: Context) {
     }
 
     private var lastFixRequest = 0L
+    @Volatile private var freshFix: Location? = null
+
+    /**
+     * The web asked "where is it?": get one fresh fix now from GPS and network, and call [done] as soon as
+     * the first arrives (or after 25 s, with whatever is known). GPS is switched off again right after.
+     */
+    @SuppressLint("MissingPermission")
+    fun locateNow(done: () -> Unit) {
+        val fine = ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        val coarse = ctx.checkSelfPermission(Manifest.permission.ACCESS_COARSE_LOCATION) == PackageManager.PERMISSION_GRANTED
+        if (!fine && !coarse) return done()
+        val lm = ctx.getSystemService(Context.LOCATION_SERVICE) as LocationManager
+        val providers = lm.getProviders(true).filter { it == LocationManager.GPS_PROVIDER || it == LocationManager.NETWORK_PROVIDER }
+        if (providers.isEmpty()) return done()
+        val main = android.os.Handler(android.os.Looper.getMainLooper())
+        var reported = 0
+        val got = { l: Location? ->
+            main.post {
+                if (l != null && (freshFix == null || l.elapsedRealtimeNanos >= freshFix!!.elapsedRealtimeNanos)) freshFix = l
+                reported++
+                // Report the first fix right away, then again if the more precise one (GPS) comes in.
+                if (l != null || reported >= providers.size) done()
+            }
+        }
+        for (p in providers) runCatching {
+            if (Build.VERSION.SDK_INT >= 30) {
+                val cancel = android.os.CancellationSignal()
+                main.postDelayed({ cancel.cancel() }, 25_000)
+                lm.getCurrentLocation(p, cancel, ctx.mainExecutor) { got(it) }
+            } else {
+                val listener = object : android.location.LocationListener {
+                    override fun onLocationChanged(l: Location) { lm.removeUpdates(this); got(l) }
+                    @Deprecated("Deprecated in Java") override fun onStatusChanged(p: String?, s: Int, e: android.os.Bundle?) {}
+                    override fun onProviderEnabled(p: String) {}
+                    override fun onProviderDisabled(p: String) {}
+                }
+                @Suppress("DEPRECATION") lm.requestSingleUpdate(p, listener, android.os.Looper.getMainLooper())
+                main.postDelayed({ lm.removeUpdates(listener) }, 25_000)
+            }
+        }
+        main.postDelayed({ if (reported == 0) done() }, 25_000)
+    }
+
     /** Newest known position; asks for a fresh network fix at most every 10 minutes (cheap, no GPS warm-up). */
     @SuppressLint("MissingPermission")
     private fun location(): JSONObject? {
@@ -102,12 +145,12 @@ class Health(private val ctx: Context) {
                 }
             }
         }
-        val best: Location = providers.mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() }
+        val best: Location = (providers.mapNotNull { runCatching { lm.getLastKnownLocation(it) }.getOrNull() } + listOfNotNull(freshFix))
             .maxByOrNull { it.elapsedRealtimeNanos } ?: return null
         val ageMin = (SystemClock.elapsedRealtimeNanos() - best.elapsedRealtimeNanos) / 60_000_000_000L
         return JSONObject().put("lat", "%.5f".format(Locale.US, best.latitude).toDouble())
             .put("lng", "%.5f".format(Locale.US, best.longitude).toDouble())
-            .put("accuracyM", best.accuracy.toInt()).put("ageMin", ageMin)
+            .put("accuracyM", best.accuracy.toInt()).put("ageMin", ageMin).put("at", best.time)
     }
 
     fun line(s: JSONObject): String {

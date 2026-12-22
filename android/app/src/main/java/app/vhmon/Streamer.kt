@@ -457,6 +457,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
             "frontLight" -> setLight(isBack = false, on = value == true)
             "ring" -> actions.ring(value == true)
             "vibrate" -> actions.vibrate()
+            "locate" -> health.locateNow { post { reportHealth() } }
             "volume" -> { (value as? Number)?.let { actions.volume = it.toInt() }; sendState() }
             "quality" -> if (value == "480p" || value == "720p") setQuality(value as String)
             "zoom" -> (value as? Number)?.let { z -> setZoom(z.toFloat()) }

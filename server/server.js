@@ -55,7 +55,9 @@ const signedIn = route(async (req, res, next) => {
 
 app.get('/api/me', signedIn, route(async (req, res) => {
   const profile = await db.getProfile(req.user.id);
-  res.json({ email: req.user.email, handle: profile?.handle || null });
+  // New account: the handle comes from the email (no "pick a handle" step).
+  const handle = profile?.handle || (req.user.email ? (await db.autoHandle(req.user.id, req.user.email)).handle : null);
+  res.json({ email: req.user.email, handle });
 }));
 
 // DPDP Act / Play policy: users can delete their account and all its data.
@@ -146,7 +148,7 @@ app.get('/api/alerts', signedIn, route(async (req, res) => {
 app.post('/api/alerts/:id/ack', signedIn, route(async (req, res) => {
   const a = await db.ackAlert(req.user.id, req.params.id);
   if (!a) return res.status(404).json({ error: 'Alert not found or already acknowledged.' });
-  for (const v of viewersOf(a.camera_id).values()) send(v, { type: 'alert-ack', id: a.id });
+  for (const v of ownersOf(a.camera_id)) send(v, { type: 'alert-ack', id: a.id });
   // Tell the person in the room that someone has seen it (policy: "message when acknowledged").
   const cam = await db.getCamera(a.camera_id);
   const msg = policy.policyOf(cam).actions.ackMessage;
@@ -228,9 +230,13 @@ async function iceServers() {
 
 app.get('/api/ice', route(async (req, res) => {
   const id = String(req.query.cameraId || '');
-  const deviceToken = req.get('x-token');
+  const deviceToken = req.get('x-token'), shareToken = req.get('x-share');
   let ok = false;
   if (deviceToken) ok = db.checkDevice(await db.getCamera(id), deviceToken);
+  else if (shareToken) {
+    if (!limits.shareLookupPerIp.hit(limits.ipOf(req))) return res.status(429).end();
+    ok = (await db.shareFromToken(shareToken))?.camera_id === id;
+  }
   else {
     const user = await db.userFromToken(bearer(req));
     ok = !!user && !!(await db.getOwnedCamera(user.id, id));
@@ -272,6 +278,42 @@ app.get('/healthz/full', async (_req, res) => {
   });
 });
 
+// ---- share links: watch/listen/talk on one camera without an account, until the link expires ----
+const SHARE_HOURS = [1, 6, 24, 72, 168, 720];
+const shareOut = (r) => ({ id: r.id, label: r.label, createdAt: r.created_at, expiresAt: r.expires_at });
+app.get('/api/cameras/:id/shares', signedIn, route(async (req, res) => {
+  const cam = await db.getOwnedCamera(req.user.id, req.params.id);
+  if (!cam) return res.status(404).json({ error: 'Camera not found.' });
+  res.json((await db.listShares(req.user.id, cam.id)).map(shareOut));
+}));
+app.post('/api/cameras/:id/shares', signedIn, route(async (req, res) => {
+  const cam = await db.getOwnedCamera(req.user.id, req.params.id);
+  if (!cam) return res.status(404).json({ error: 'Camera not found.' });
+  const hours = Number(req.body?.hours);
+  if (!SHARE_HOURS.includes(hours)) return res.status(400).json({ error: 'Pick how long the link works.' });
+  const label = typeof req.body?.label === 'string' ? req.body.label.trim().slice(0, 60) : '';
+  if (!limits.shareCreatePerUser.hit(req.user.id)) return res.status(429).json({ error: 'Too many links in an hour. Please wait a bit.' });
+  if ((await db.listShares(req.user.id, cam.id)).length >= 20) return res.status(400).json({ error: 'This device already has 20 active links. Revoke some first.' });
+  const r = await db.createShare(cam, hours, label);
+  res.status(201).json({ ...shareOut(r), url: `/s/${r.token}` });
+}));
+app.delete('/api/cameras/:id/shares/:shareId', signedIn, route(async (req, res) => {
+  const r = await db.revokeShare(req.user.id, req.params.id, req.params.shareId);
+  if (!r) return res.status(404).json({ error: 'Link not found or already revoked.' });
+  for (const v of viewersOf(r.camera_id).values()) if (v.share?.id === r.id) v.close(4403, 'link revoked');
+  res.json({ ok: true });
+}));
+// What a guest needs to open the link: the camera's name and picture rotation. Nothing about the owner.
+app.get('/api/share/:token', route(async (req, res) => {
+  if (!limits.shareLookupPerIp.hit(limits.ipOf(req))) return res.status(429).json({ error: 'Too many tries. Please wait a bit.' });
+  const sh = await db.shareFromToken(req.params.token);
+  const cam = sh && await db.getCamera(sh.camera_id);
+  if (!cam) return res.status(404).json({ error: 'This link has expired or was turned off.' });
+  const pub = db.publicCamera(cam);
+  res.set('Cache-Control', 'no-store').json({ cameraId: cam.id, name: pub.name, persona: { icon: pub.persona.icon }, rotation: pub.settings?.rotation || 0, expiresAt: sh.expires_at });
+}));
+app.get('/s/:token', (req, res, next) => (/^[A-Za-z0-9_-]{32}$/.test(req.params.token) ? res.set('Referrer-Policy', 'no-referrer').sendFile(path.join(WEB, 'index.html')) : next()));
+
 // App pages: /login, /signup, /account, /<handle> (a user's home) and /<handle>/<slug> (a device) are the web app.
 const appPage = (req, res, next) => (/^[a-z0-9][a-z0-9-]{2,29}$/i.test(req.params.handle) && !['api', 'ws', 'vendor', 'healthz'].includes(req.params.handle)
   ? res.sendFile(path.join(WEB, 'index.html')) : next());
@@ -292,6 +334,10 @@ const viewerSockets = new Map(); // cameraId -> Map(viewerId -> ws)
 
 const send = (ws, msg) => ws && ws.readyState === 1 && ws.send(JSON.stringify(msg));
 const viewersOf = (id) => viewerSockets.get(id) || new Map();
+// Guests (share links) only get what the player needs: no battery, location, alerts, reminders or settings.
+const ownersOf = (id) => [...viewersOf(id).values()].filter((v) => !v.share);
+const guestState = (s) => s && { streaming: s.streaming, fullControl: s.fullControl, facing: s.facing, hotStop: s.hotStop, watchPaused: s.watchPaused };
+const stateFor = (v, s) => (v.share ? guestState(s) : s);
 const parse = (raw) => { try { return JSON.parse(raw); } catch { return null; } };
 
 wss.on('connection', async (ws, req) => {
@@ -311,6 +357,17 @@ wss.on('connection', async (ws, req) => {
       if (ws.readyState === 1) onCamera(ws, cameraId);
     } else if (role === 'viewer') {
       const msg = await firstMessage(ws, 10_000);
+      if (msg?.type === 'auth' && msg.share) { // a guest with a share link
+        const sh = await db.shareFromToken(msg.share);
+        if (!sh || sh.camera_id !== cameraId) return ws.close(4403, 'link expired');
+        ws.share = { id: sh.id };
+        // Cut the guest off when the link runs out (timers cap at ~24 days; the link is re-checked on reconnect).
+        const left = new Date(sh.expires_at) - Date.now();
+        const t = setTimeout(() => ws.close(4403, 'link expired'), Math.min(left, 2 ** 31 - 1));
+        ws.once('close', () => clearTimeout(t));
+        if (ws.readyState === 1) onViewer(ws, cameraId);
+        return;
+      }
       const user = msg?.type === 'auth' ? await db.userFromToken(msg.token) : null;
       if (!user || !(await db.getOwnedCamera(user.id, cameraId))) return ws.close(4401, 'unauthorized');
       if (ws.readyState === 1) onViewer(ws, cameraId);
@@ -342,6 +399,7 @@ const COMMANDS = {
   frontLight: (v) => typeof v === 'boolean',           // front LED, or the screen as a light
   ring:    (v) => typeof v === 'boolean',              // start / stop a loud ring
   vibrate: (v) => v === undefined || v === null,
+  locate:  (v) => v === undefined || v === null,       // take a fresh location fix now (sent back as camera-info)
   volume:  (v) => Number.isInteger(v) && v >= 0 && v <= 100, // talk-back loudness, %
   quality: (v) => v === '480p' || v === '720p',
   zoom:    (v) => typeof v === 'number' && Number.isFinite(v) && v >= 1 && v <= 20, // camera zoom, 1 = full view
@@ -371,7 +429,7 @@ async function raiseAlert(cameraId, kind, message, { bypassCooldown = false } = 
   if (!cam) return null;
   const alert = await db.addAlert(cam, kind, message);
   const p = policy.policyOf(cam);
-  for (const v of viewersOf(cameraId).values()) send(v, { type: 'alert', alert });
+  for (const v of ownersOf(cameraId)) send(v, { type: 'alert', alert });
   const title = `${db.PERSONAS[cam.persona_type]?.icon || '📷'} ${cam.name}`;
   // Actions: push to the owner's devices, and speak/ring on the owner's other vhmon phones.
   if (p.actions.notify) pushToUser(cam.owner_id, { title, body: message, url: `${await cameraUrl(cam)}/alerts`, tag: alert.id, alertId: alert.id }).catch(() => {});
@@ -423,12 +481,12 @@ async function onCamera(ws, cameraId) {
     }
     else if (msg.type === 'status' && msg.info && typeof msg.info === 'object') {
       cameraInfo.set(cameraId, { info: msg.info, at: Date.now() });
-      for (const v of viewersOf(cameraId).values()) send(v, { type: 'camera-info', info: msg.info, at: Date.now() });
+      for (const v of ownersOf(cameraId)) send(v, { type: 'camera-info', info: msg.info, at: Date.now() });
     }
     else if (msg.type === 'state' && msg.state && typeof msg.state === 'object') {
       const state = pickState(msg.state);
       cameraState.set(cameraId, state);
-      for (const v of viewersOf(cameraId).values()) send(v, { type: 'camera-state', state });
+      for (const v of viewersOf(cameraId).values()) send(v, { type: 'camera-state', state: stateFor(v, state) });
       // The phone is the source of truth for consent: keep the account in step with its switch.
       const cam = await db.getCamera(cameraId).catch(() => null);
       if (cam && cam.full_control !== state.fullControl) {
@@ -481,9 +539,9 @@ function onViewer(ws, cameraId) {
   const viewerId = crypto.randomUUID();
   if (!viewerSockets.has(cameraId)) viewerSockets.set(cameraId, new Map());
   viewerSockets.get(cameraId).set(viewerId, ws);
-  send(ws, { type: 'hello', viewerId, online: cameraSockets.has(cameraId), state: cameraState.get(cameraId) || null });
+  send(ws, { type: 'hello', viewerId, online: cameraSockets.has(cameraId), state: stateFor(ws, cameraState.get(cameraId) || null) });
   const last = cameraInfo.get(cameraId);
-  if (last) send(ws, { type: 'camera-info', info: last.info, at: last.at });
+  if (last && !ws.share) send(ws, { type: 'camera-info', info: last.info, at: last.at });
   send(cameraSockets.get(cameraId), { type: 'viewer-joined', viewerId });
   ws.on('message', async (raw) => {
     const msg = parse(raw);
@@ -491,6 +549,7 @@ function onViewer(ws, cameraId) {
     else if (msg?.type === 'command') {
       const fail = (error) => send(ws, { type: 'command-error', name: msg.name, error });
       if (!Object.hasOwn(COMMANDS, msg.name) || !COMMANDS[msg.name](msg.value)) return fail('Unknown command.');
+      if (ws.share && !(msg.name === 'camera' && msg.value === true)) return fail('A share link can only turn the camera on.');
       const phone = cameraSockets.get(cameraId);
       if (!phone) return fail('The camera phone is offline.');
       const cam = await db.getCamera(cameraId).catch(() => null);

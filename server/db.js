@@ -46,7 +46,7 @@ const PERSONAS = {
 // Handles that would clash with app routes or static files.
 const RESERVED = new Set(['api', 'ws', 'vendor', 'healthz', 'camera', 'camera-html', 'app', 'www', 'admin', 'login',
   'signup', 'signin', 'logout', 'settings', 'account', 'help', 'about', 'privacy', 'terms', 'static', 'assets', 'sw', 'icon',
-  'manifest', 'style', 'index', 'docs', 'support', 'vhmon', 'vitacasa', 'root', 'null', 'undefined']);
+  'manifest', 'style', 'index', 'docs', 'support', 'vhmon', 'vitacasa', 'root', 'null', 'undefined', 'console', 'share', 'home']);
 
 const HANDLE_RE = /^[a-z0-9][a-z0-9-]{2,29}$/;
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{0,39}$/;
@@ -71,6 +71,21 @@ async function userFromToken(token) {
 // ---- profiles
 async function getProfile(userId) {
   return must(await sb.from('profiles').select('handle').eq('id', userId).maybeSingle());
+}
+/**
+ * A handle from the email address, no questions asked: "Pankaj.Gupta+x@gmail.com" → "pankaj-gupta".
+ * Taken or reserved → add a number: pankaj-gupta2, pankaj-gupta3…
+ */
+async function autoHandle(userId, email) {
+  let base = String(email || '').split('@')[0].split('+')[0].toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 26).replace(/-+$/, '');
+  if (base.length < 3) base = base ? `${base}-user` : 'user';
+  for (let n = 1; n <= 60; n++) {
+    const h = n === 1 ? base : `${base}${n <= 50 ? n : crypto.randomInt(1000, 9999)}`;
+    if (!HANDLE_RE.test(h) || RESERVED.has(h)) continue;
+    try { return await setHandle(userId, h); } catch (e) { if (e.status !== 409) throw e; }
+  }
+  throw new UserError('Could not pick a handle. Please try again.');
 }
 async function setHandle(userId, handle) {
   handle = String(handle || '').toLowerCase().trim();
@@ -258,7 +273,35 @@ async function deletePushSubscription(userId, endpoint) {
 const pushSubscriptionsOf = async (userId) => must(await sb.from('push_subscriptions').select('endpoint, p256dh, auth').eq('user_id', userId));
 const dropPushEndpoint = async (endpoint) => { await sb.from('push_subscriptions').delete().eq('endpoint', endpoint); };
 
+// ---- share links: time-limited, no account; only the hash of the secret is stored ----
+const SHARE_COLS = 'id, camera_id, label, created_at, expires_at';
+async function createShare(cam, hours, label) {
+  const token = newToken();
+  const row = must(await sb.from('share_links').insert({
+    camera_id: cam.id, owner_id: cam.owner_id, token_hash: hash(token), label: label || null,
+    expires_at: new Date(Date.now() + hours * 3600_000).toISOString(),
+  }).select(SHARE_COLS).single());
+  return { ...row, token };
+}
+async function listShares(ownerId, cameraId) {
+  return must(await sb.from('share_links').select(SHARE_COLS).eq('owner_id', ownerId).eq('camera_id', cameraId)
+    .is('revoked_at', null).gt('expires_at', new Date().toISOString()).order('created_at', { ascending: false }));
+}
+async function revokeShare(ownerId, cameraId, shareId) {
+  if (!/^[0-9a-f-]{36}$/i.test(String(shareId))) return null;
+  return must(await sb.from('share_links').update({ revoked_at: new Date().toISOString() })
+    .eq('id', shareId).eq('owner_id', ownerId).eq('camera_id', cameraId).is('revoked_at', null).select(SHARE_COLS).maybeSingle());
+}
+/** A live (not expired, not revoked) share link for this secret, or null. */
+async function shareFromToken(token) {
+  if (!/^[A-Za-z0-9_-]{32}$/.test(String(token))) return null;
+  const row = must(await sb.from('share_links').select(SHARE_COLS + ', revoked_at').eq('token_hash', hash(token)).maybeSingle());
+  if (!row || row.revoked_at || new Date(row.expires_at) <= new Date()) return null;
+  return row;
+}
+
 module.exports = {
+  createShare, listShares, revokeShare, shareFromToken, autoHandle,
   deleteAccount, setPolicy, addAlert, listAlerts, openAlertCounts, ackAlert,
   savePushSubscription, deletePushSubscription, pushSubscriptionsOf, dropPushEndpoint,
   configured, keyProblem, PUBLISHABLE_KEY, SUPABASE_URL, PERSONAS, UserError,

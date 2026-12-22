@@ -1,6 +1,6 @@
 // vhmon web app: sign-in, cameras per account (/<handle>/<slug>), personas, live view, talk-back, local recording.
 const $ = (id) => document.getElementById(id);
-const VIEWS = ['loading', 'landingView', 'authView', 'handleView', 'listView', 'accountView', 'liveView', 'alertsView', 'notFoundView'];
+const VIEWS = ['loading', 'landingView', 'authView', 'handleView', 'listView', 'accountView', 'liveView', 'alertsView', 'guestView', 'notFoundView'];
 const show = (id) => { if (id !== 'listView') closeTiles(); for (const v of VIEWS) $(v).hidden = v !== id; window.scrollTo(0, 0); };
 const wsUrl = (q) => `${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/ws?${new URLSearchParams(q)}`;
 document.querySelectorAll('.origin').forEach((e) => { e.textContent = location.host; });
@@ -45,11 +45,13 @@ function route() { routing = routing.then(doRoute, doRoute); return routing; }
 // Routes: /  (public home) · /login · /signup · /account · /<handle> (my devices) · /<handle>/<device> (live)
 //         · /<handle>/<device>/alerts (its alerts + alert settings)
 async function doRoute() {
-  closeLive(); closeAlertsPage(); hideMenu();
+  closeLive(); closeAlertsPage(); hideMenu(); closeGuest();
   const path = location.pathname.replace(/\/+$/, '') || '/';
+  const sm = path.match(/^\/s\/([A-Za-z0-9_-]{32})$/);
+  if (sm) { renderNav(); return openGuest(sm[1]); } // share link: no account needed
   const session = (await sb.auth.getSession()).data.session;
   me = null;
-  if (session) { try { me = await api('/api/me'); } catch { me = null; } }
+  if (session) { try { me = await api('/api/me'); me.user = session.user; } catch { me = null; } }
   renderNav();
   if (!me) {
     if (path === '/') { document.title = 'vhmon — turn an old phone into a baby & patient monitor'; return show('landingView'); }
@@ -61,7 +63,8 @@ async function doRoute() {
   if (!me.handle) return show('handleView');
   const home = `/${me.handle}`;
   document.querySelectorAll('.myHandle').forEach((e) => { e.textContent = me.handle; });
-  if (path === '/' || path === '/login' || path === '/signup') {
+  if (path === '/') { document.title = 'vhmon — turn an old phone into a baby & patient monitor'; return show('landingView'); }
+  if (path === '/login' || path === '/signup') { // just signed in → the console (or the page they were going to)
     const next = sessionStorage.getItem('next'); sessionStorage.removeItem('next');
     history.replaceState(null, '', next || home);
     return doRoute();
@@ -70,7 +73,7 @@ async function doRoute() {
   const m = path.match(/^\/([^/]+)(?:\/([^/]+)(\/alerts)?)?$/);
   if (m && !m[2]) {
     if (m[1].toLowerCase() !== me.handle) return show('notFoundView');
-    document.title = `My devices · vhmon`;
+    document.title = `Console · vhmon`;
     show('listView'); renderList(); renderPush();
     return;
   }
@@ -90,8 +93,12 @@ function renderNav() {
   if (me) {
     $('navHome').href = me.handle ? `/${me.handle}` : '/';
     $('acctHandle').textContent = me.handle ? `@${me.handle}` : me.email;
-    $('homeLink').href = me.handle ? `/${me.handle}` : '/';
-  } else $('homeLink').href = '/';
+    const pic = me.user?.user_metadata?.avatar_url || me.user?.user_metadata?.picture;
+    Object.assign($('navAvatar'), { hidden: !pic, src: pic || '' });
+    $('ctaConsole').href = $('navHome').href;
+  }
+  $('homeLink').href = '/'; // the logo is always the public home page; "Console" is the account
+  $('ctaOut').hidden = !!me; $('ctaIn').hidden = !me;
 }
 
 // ---------- Sign in / sign up ----------
@@ -124,7 +131,7 @@ $('googleBtn').onclick = async () => {
   const { error } = await sb.auth.signInWithOAuth({ provider: 'google', options: { redirectTo: location.origin + '/login' } });
   if (error) $('authMsg').textContent = error.message;
 };
-$('signOutBtn').onclick = async () => { await sb.auth.signOut(); go('/'); };
+$('signOutBtn').onclick = $('navSignOut').onclick = async () => { await sb.auth.signOut(); go('/'); };
 
 $('handle').oninput = () => { $('handlePreview').textContent = $('handle').value.toLowerCase() || 'your-handle'; };
 $('handleForm').onsubmit = async (e) => {
@@ -220,6 +227,9 @@ function makeTile(c) {
         <div class="gear-row">🔍 Zoom <span class="zoom-ctl"><button data-c="zoom-out" title="Zoom out">−</button><span class="zoom-val">1×</span><button data-c="zoom-in" title="Zoom in">+</button></span></div>
         <button data-c="back" role="menuitem">🔦 Back light</button>
         <button data-c="front" role="menuitem">💡 Front light</button>
+        <button data-c="share" role="menuitem" title="A link anyone can open without an account, until it expires">🔗 Share link</button>
+        <button data-c="msg" role="menuitem" title="Send a message now or schedule reminders">⏰ Messages &amp; reminders</button>
+        <button data-c="loc" role="menuitem" title="Show where the phone is on a map">📍 Location</button>
         <button data-c="ring" role="menuitem" title="Ring the phone loudly (up to 60 s)">🔔 Ring</button>
         <button data-c="vibrate" role="menuitem" title="Vibrate the phone once">📳 Vibrate</button>
       </div>
@@ -233,10 +243,11 @@ function makeTile(c) {
   // Live: open the device page. Not live: ▶ turns the camera on right here.
   // On the video: one click stops/resumes the camera, a double click toggles full screen.
   onVideoClicks(thumb, (e) => e.closedMenu || e.target.closest('.tile-ctl') || e.target.closest('.play'),
-    () => { if (!t.cam.paired || !t.live.online) go(t.cam.url); else t.live.playStop(); },
+    () => { if (!t.cam.paired || !t.live.online) { if (!t.cam.share) go(t.cam.url); } else t.live.playStop(); },
     () => toggleFullscreen(li.querySelector('.tile-media'), t.live.video));
   // The name under the video opens the device page.
-  const info = li.querySelector('.meta .info'); info.title = 'Open the device page'; info.onclick = () => go(t.cam.url);
+  const info = li.querySelector('.meta .info');
+  if (!c.share) { info.title = 'Open the device page'; info.onclick = () => go(t.cam.url); }
   li.querySelector('.play').onclick = (e) => { e.stopPropagation(); t.live.turnOn(); };
   li.querySelectorAll('.tile-ctl').forEach((bar) => { bar.onclick = (e) => {
     e.stopPropagation();
@@ -252,6 +263,9 @@ function makeTile(c) {
       const z = nextZoom(st, c2 === 'zoom-in' ? 1 : -1); t.live.command('zoom', z);
       if (t.live.state) { t.live.state.zoom = z; t.live.render(); }
     }
+    if (c2 === 'share') { pop.hidden = true; openShare(t.cam); }
+    if (c2 === 'msg') { pop.hidden = true; openMsg(t.cam, (n, v) => t.live.command(n, v), () => t.live.state); }
+    if (c2 === 'loc') { pop.hidden = true; openMap(t.cam, (n) => t.live.command(n), t.live.info); }
     if (c2 === 'ring') t.live.command('ring', !st.ringing);
     if (c2 === 'vibrate') t.live.command('vibrate');
     if (c2 === 'rec') t.live.rec.toggle();
@@ -292,13 +306,14 @@ class TileLive {
   isLive() { return this.online && (this.state ? this.state.streaming : true); }
   connect() {
     const sock = (this.ws = new WebSocket(wsUrl({ role: 'viewer', cameraId: this.cam.cameraId })));
-    sock.onopen = async () => sock.send(JSON.stringify({ type: 'auth', token: await token() }));
+    sock.onopen = async () => sock.send(JSON.stringify(this.cam.share ? { type: 'auth', share: this.cam.share } : { type: 'auth', token: await token() }));
     sock.onmessage = async (ev) => {
       if (this.ws !== sock) return;
       const m = JSON.parse(ev.data);
       if (m.type === 'hello' || m.type === 'camera-status') { this.retry = 0; this.online = m.online; this.state = m.state || null; this.apply(); }
       else if (m.type === 'camera-state') { this.state = m.state; if (m.state.streaming) this.turningOn = false; this.apply(); }
-      else if (m.type === 'camera-info' && m.info?.battery !== undefined) { this.battery = { battery: m.info.battery, charging: m.info.charging }; fillTile(tiles.get(this.cam.cameraId) || { li: this.li, cam: this.cam, live: this }); }
+      else if (m.type === 'camera-info' && m.info) { this.info = m.info; mapInfoArrived(this.cam.cameraId, m.info); }
+      if (m.type === 'camera-info' && m.info?.battery !== undefined) { this.battery = { battery: m.info.battery, charging: m.info.charging }; fillTile(tiles.get(this.cam.cameraId) || { li: this.li, cam: this.cam, live: this }); }
       else if (m.type === 'alert') { this.cam.openAlerts = (this.cam.openAlerts || 0) + 1; fillTile(tiles.get(this.cam.cameraId)); renderAlertsHead(); beep(); }
       else if (m.type === 'signal' && this.pc) {
         const d = m.data;
@@ -310,6 +325,7 @@ class TileLive {
       if (this.closed || this.ws !== sock) return;
       this.teardown(); this.online = false; this.render();
       if (ev.code === 4401 || ev.code === 4404) return;
+      if (ev.code === 4403) { this.cam.onExpired?.(); return; } // share link expired or revoked
       setTimeout(() => this.ws === sock && !this.closed && this.connect(), Math.min(1000 * 2 ** this.retry++, 15000));
     };
   }
@@ -320,7 +336,11 @@ class TileLive {
   async start() {
     this.starting = true;
     let iceServers;
-    try { ({ iceServers } = await api(`/api/ice?cameraId=${this.cam.cameraId}`)); } catch { this.starting = false; return; }
+    try {
+      ({ iceServers } = this.cam.share
+        ? await (await fetch(`/api/ice?cameraId=${this.cam.cameraId}`, { headers: { 'x-share': this.cam.share } })).json()
+        : await api(`/api/ice?cameraId=${this.cam.cameraId}`));
+    } catch { this.starting = false; return; }
     this.starting = false;
     if (this.closed || !this.isLive() || this.pc) return;
     const pc = (this.pc = new RTCPeerConnection({ iceServers }));
@@ -353,7 +373,10 @@ class TileLive {
     if (!this.closed) this.render();
   }
   command(name, value) { this.ws?.readyState === 1 && this.ws.send(JSON.stringify({ type: 'command', name, value })); }
-  playStop() { if (this.isLive() || this.turningOn) this.command('camera', false); else this.turnOn(); }
+  playStop() {
+    if (this.isLive() || this.turningOn) { if (!this.cam.share) this.command('camera', false); } // guests can only turn it on
+    else this.turnOn();
+  }
   turnOn() { if (!this.online) return; this.turningOn = true; this.command('camera', true); this.render(); }
   close() { this.teardown(); this.closed = true; this.ws?.close(); this.ws = null; }
   render() {
@@ -370,6 +393,7 @@ class TileLive {
     const ps = li.querySelector('[data-c=playstop]');
     li.querySelector('.tile-bar').hidden = !paired || !this.online;
     ps.textContent = live || this.turningOn ? '⏹' : '▶';
+    ps.hidden = !!this.cam.share && (live || this.turningOn);
     ps.title = live || this.turningOn ? (s.watching ? 'Stop the camera (pauses watching)' : 'Stop the camera') : (s.watchPaused ? 'Resume (camera on, watching again)' : 'Turn the camera on');
     const media = live && this.connected;
     const rb = li.querySelector('[data-c=rec]'), tb = li.querySelector('[data-c=talk]');
@@ -394,6 +418,7 @@ class TileLive {
     bb.title = lb.needsFlip ? 'This phone can\'t use its back light with the front camera: tap to switch to the back camera with the light on' : lb.lit ? 'Back light is on' : lb.failed ? notLitMsg('back', s) : 'Back light';
     fb.title = lf.lit ? 'Front light is on' : lf.failed ? notLitMsg('front', s) : s.frontLed ? 'Front light' : 'Front light (phone screen)';
     ctl.title = lightProblem(s);
+    if (msgCtx?.cameraId === this.cam.cameraId) renderMsg();
     const rg = ctl.querySelector('[data-c=ring]');
     rg.classList.toggle('active', !!s.ringing); rg.textContent = s.ringing ? '🔕 Stop ring' : '🔔 Ring';
     rg.disabled = ctl.querySelector('[data-c=vibrate]').disabled = !this.online || !s.fullControl;
@@ -425,7 +450,8 @@ $('devMenu').onclick = async (e) => {
   else if (act === 'pair') {
     try { const r = await api(`/api/cameras/${c.cameraId}/pair-code`, { method: 'POST' }); showPairCode(c.cameraId, r.pairCode); }
     catch (err) { alert(err.message); }
-  } else if (act === 'copy') {
+  } else if (act === 'share') openShare(c);
+  else if (act === 'copy') {
     await navigator.clipboard?.writeText(location.origin + c.url).catch(() => {});
     $('pushStatus').textContent = `Link copied: ${location.host}${c.url}`;
   } else if (act === 'delete') {
@@ -436,9 +462,15 @@ $('devMenu').onclick = async (e) => {
 
 // ---------- Account ----------
 async function renderAccount() {
-  document.title = 'Account · vhmon';
+  document.title = 'Profile · vhmon';
   show('accountView');
-  const home = `/${me.handle}`;
+  const home = `/${me.handle}`, u = me.user || {}, md = u.user_metadata || {};
+  const provider = u.app_metadata?.provider || 'email';
+  $('acName').textContent = md.full_name || md.name || '—';
+  $('acProvider').textContent = provider === 'google' ? 'Google' : provider === 'email' ? 'Email and password' : provider;
+  $('acSince').textContent = u.created_at ? new Date(u.created_at).toLocaleDateString([], { dateStyle: 'long' }) : '—';
+  const pic = md.avatar_url || md.picture;
+  Object.assign($('acAvatar'), { hidden: !pic, src: pic || '' });
   $('acEmail').textContent = me.email; $('acHandle').textContent = `@${me.handle}`;
   Object.assign($('acHome'), { href: home, textContent: location.host + home }); $('acHome2').href = home;
   $('acConfirm').value = ''; $('acDelete').disabled = true; $('acMsg').textContent = '';
@@ -682,6 +714,7 @@ function connectWs() {
       $('remoteMsg').textContent = msg.error; $('offHint').textContent = msg.error;
     } else if (msg.type === 'camera-info') {
       showCamInfo(msg.info, msg.at);
+      if (current) mapInfoArrived(current.cameraId, msg.info);
     } else if (msg.type === 'signal' && pc) {
       const d = msg.data;
       if (d.sdp) await pc.setRemoteDescription(d.sdp);
@@ -749,10 +782,24 @@ function applyState() {
   $('sideChip').textContent = s.facing === 'front' ? '🤳 Front camera' : '📷 Back camera';
   if (s.volume !== null && document.activeElement !== $('volume')) $('volume').value = s.volume;
   $('quality').value = s.quality;
-  renderAlarms(s);
-  renderVoices();
+  if (msgCtx?.cameraId === current.cameraId) renderMsg();
 }
 
+// ---------- ⏰ Messages & reminders pop-up (from ⚙ on the device page or a tile) ----------
+let msgCtx = null; // { cameraId, send, state() }
+function openMsg(cam, send, state) {
+  msgCtx = { cameraId: cam.cameraId, send, state };
+  $('msgTitle').textContent = `⏰ Messages & reminders · ${cam.name}`;
+  $('msgNote').textContent = '';
+  renderMsg();
+  if (!$('msgDlg').open) $('msgDlg').showModal();
+}
+function renderMsg() { const s = msgCtx?.state(); if (!s) return; renderAlarms(s); renderVoices(s.voices); }
+const msgSend = (n, v) => msgCtx?.send(n, v);
+$('msgClose').onclick = () => $('msgDlg').close();
+$('msgDlg').addEventListener('close', () => { msgCtx = null; });
+$('msgDlg').addEventListener('click', (e) => { if (e.target === $('msgDlg')) $('msgDlg').close(); });
+$('msgBtn').onclick = () => { if (!current) return; $('gearMenu').hidden = true; openMsg(current, command, () => camState); };
 function renderAlarms(s) {
   const fmtNext = (t) => { if (!t) return ''; const d = Math.round((t - Date.now()) / 60000); return d < 60 ? `in ${d} min` : `in ${Math.floor(d / 60)} h ${d % 60} min`; };
   $('alarmList').replaceChildren(...(s.alarms || []).map((a) => {
@@ -760,7 +807,7 @@ function renderAlarms(s) {
     li.innerHTML = '<span class="grow"><b></b> <span class="muted"></span></span><button class="ghost small-btn">✕</button>';
     li.querySelector('b').textContent = a.time;
     li.querySelector('.muted').textContent = [a.label, a.mode === 'ring' ? '🔔 ring' : `🗣 ${a.lang ? (LANGS[a.lang] || a.lang).split(' ')[0] : 'speak'}`, a.daily ? 'every day' : 'once', fmtNext(a.next)].filter(Boolean).join(' · ');
-    li.querySelector('button').onclick = () => command('alarm-remove', a.id);
+    li.querySelector('button').onclick = () => msgSend('alarm-remove', a.id);
     li.querySelector('button').title = 'Delete reminder';
     return li;
   }));
@@ -777,8 +824,7 @@ for (const id of ['sayLang', 'alarmLang']) {
   $(id).value = savedLang;
   $(id).onchange = () => { localStorage.setItem('speakLang', $(id).value); renderVoices(); };
 }
-function renderVoices() {
-  const voices = camState?.voices;
+function renderVoices(voices = msgCtx?.state()?.voices) {
   for (const id of ['sayLang', 'alarmLang']) for (const o of $(id).options) {
     const missing = voices && !voices.includes(o.value);
     o.textContent = LANGS[o.value] + (missing ? ' (no voice on phone)' : '');
@@ -799,9 +845,9 @@ async function translateInto(inputId, langId, btnId) {
     if ((await Translator.availability(opts)) === 'unavailable') throw new Error('unsupported');
     const t = await Translator.create(opts);
     $(inputId).value = (await t.translate(text)).slice(0, 200);
-    $('remoteMsg').textContent = 'Translated on this device. Check it, then send.';
+    $('msgNote').textContent = 'Translated on this device. Check it, then send.';
   } catch {
-    $('remoteMsg').textContent = `This browser can't translate here. Type the message in ${LANGS[target].split(' ').pop()} instead, e.g. with the Google keyboard (Gboard): add the language, then type "dawai le lo" → "दवाई ले लो".`;
+    $('msgNote').textContent = `This browser can't translate here. Type the message in ${LANGS[target].split(' ').pop()} instead, e.g. with the Google keyboard (Gboard): add the language, then type "dawai le lo" → "दवाई ले लो".`;
   }
   btn.disabled = false; btn.textContent = label;
 }
@@ -810,13 +856,13 @@ $('alarmTranslate').onclick = () => translateInto('alarmLabel', 'alarmLang', 'al
 
 $('sayForm').onsubmit = (e) => {
   e.preventDefault();
-  command('say', { text: $('sayText').value.trim(), lang: $('sayLang').value });
-  $('remoteMsg').textContent = 'Sent. The phone shows it and reads it aloud.'; $('sayText').value = '';
+  msgSend('say', { text: $('sayText').value.trim(), lang: $('sayLang').value });
+  $('msgNote').textContent = 'Sent. The phone shows it and reads it aloud.'; $('sayText').value = '';
 };
 $('alarmForm').onsubmit = (e) => {
   e.preventDefault();
-  command('alarm-add', { time: $('alarmTime').value, label: $('alarmLabel').value.trim(), daily: $('alarmDaily').checked, mode: $('alarmMode').value, lang: $('alarmLang').value });
-  $('alarmLabel').value = '';
+  msgSend('alarm-add', { time: $('alarmTime').value, label: $('alarmLabel').value.trim(), daily: $('alarmDaily').checked, mode: $('alarmMode').value, lang: $('alarmLang').value });
+  $('alarmLabel').value = ''; $('msgNote').textContent = 'Reminder added on the phone.';
 };
 
 // The phone reports what its open camera really did with the flash, and any light error.
@@ -964,7 +1010,7 @@ function showCamInfo(i, at = Date.now()) {
     ['Network', NETWORK[i.network] || i.network || '–'],
   ];
   if (i.location) {
-    const l = i.location;
+    const l = { lat: Number(i.location.lat), lng: Number(i.location.lng), accuracyM: Number(i.location.accuracyM) | 0, ageMin: Number(i.location.ageMin) | 0 };
     rows.push(['Location', `<a href="https://www.google.com/maps?q=${l.lat},${l.lng}" target="_blank" rel="noopener">Open in Google Maps</a> <span class="muted">±${l.accuracyM} m, ${l.ageMin < 1 ? 'now' : `${l.ageMin} min old`}</span>`, false, true]);
   } else rows.push(['Location', '<span class="muted">not shared (allow Location in vhmon setup)</span>', false, true]);
   rows.push(['Running for', up], ['App memory', `${i.pssMb} MB (max ${i.maxPssMb}), phone free ${i.availMb} MB`],
@@ -1105,6 +1151,137 @@ const liveRec = makeRecorder(() => $('video').srcObject, () => current?.name, ()
 const stopRecording = () => liveRec.stop();
 $('recBtn').onclick = () => liveRec.toggle();
 window.addEventListener('beforeunload', (e) => { if (recorders.size) { e.preventDefault(); e.returnValue = ''; } });
+
+// ---------- 🔗 Share links (owner): time-limited, no account needed ----------
+let shareCam = null;
+const fmtLeft = (iso) => {
+  const m = Math.max(0, Math.round((new Date(iso) - Date.now()) / 60000));
+  return m < 60 ? `${m} min` : m < 48 * 60 ? `${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}` : `${Math.floor(m / 1440)} days`;
+};
+async function openShare(cam) {
+  shareCam = cam;
+  $('shareTitle').textContent = `🔗 Share · ${cam.name}`;
+  $('shareNew').hidden = true; $('shareNote').textContent = ''; $('shareLabel').value = '';
+  if (!$('shareDlg').open) $('shareDlg').showModal();
+  await renderShares();
+}
+async function renderShares() {
+  if (!shareCam) return;
+  let list = [];
+  try { list = await api(`/api/cameras/${shareCam.cameraId}/shares`); } catch (err) { $('shareNote').textContent = err.message; }
+  $('shareList').replaceChildren(...list.map((l) => {
+    const li = document.createElement('li');
+    li.innerHTML = '<span class="grow"><b></b> <span class="muted"></span></span><button class="ghost small-btn danger-text">Revoke</button>';
+    li.querySelector('b').textContent = l.label || 'Link';
+    li.querySelector('.muted').textContent = `made ${new Date(l.createdAt).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })} · expires in ${fmtLeft(l.expiresAt)}`;
+    li.querySelector('button').onclick = async () => {
+      try { await api(`/api/cameras/${shareCam.cameraId}/shares/${l.id}`, { method: 'DELETE' }); $('shareNote').textContent = 'Revoked. Anyone watching with it was cut off.'; $('shareNew').hidden = true; } catch (err) { $('shareNote').textContent = err.message; }
+      renderShares();
+    };
+    return li;
+  }));
+  if (!list.length) $('shareList').innerHTML = '<li class="muted small">No active links.</li>';
+}
+$('shareForm').onsubmit = async (e) => {
+  e.preventDefault();
+  try {
+    const r = await api(`/api/cameras/${shareCam.cameraId}/shares`, { method: 'POST', body: { hours: Number($('shareHours').value), label: $('shareLabel').value.trim() } });
+    $('shareUrl').value = location.origin + r.url; $('shareNew').hidden = false;
+    $('shareNote').textContent = `Link ready — works for ${fmtLeft(r.expiresAt)}. It's shown only now: copy it and send it.`;
+    $('shareLabel').value = '';
+    renderShares();
+  } catch (err) { $('shareNote').textContent = err.message; }
+};
+$('shareCopy').onclick = async () => {
+  $('shareUrl').select();
+  try { await navigator.clipboard.writeText($('shareUrl').value); $('shareNote').textContent = 'Copied. Send it to the person you want to share with.'; }
+  catch { document.execCommand?.('copy'); }
+};
+$('shareClose').onclick = () => $('shareDlg').close();
+$('shareDlg').addEventListener('close', () => { shareCam = null; $('shareUrl').value = ''; });
+$('shareDlg').addEventListener('click', (e) => { if (e.target === $('shareDlg')) $('shareDlg').close(); });
+$('shareBtn').onclick = () => { if (!current) return; $('gearMenu').hidden = true; openShare(current); };
+
+// ---------- Guest page: /s/<link> — one device, watch/listen/talk, no account ----------
+let guest = null; // { t, timer }
+function closeGuest() { if (!guest) return; clearInterval(guest.timer); guest.t.live.close(); $('guestTile').replaceChildren(); guest = null; }
+async function openGuest(token) {
+  show('guestView'); document.title = 'Shared camera · vhmon';
+  $('guestName').textContent = 'Opening…'; $('guestLeft').textContent = ''; $('guestMsg').textContent = '';
+  let info;
+  try {
+    const r = await fetch(`/api/share/${encodeURIComponent(token)}`, { cache: 'no-store' });
+    info = await r.json(); if (!r.ok) throw new Error(info.error || 'This link has expired or was turned off.');
+  } catch (err) { $('guestName').textContent = '🔗 Link not working'; $('guestMsg').textContent = err.message; return; }
+  const expired = () => {
+    closeGuest(); show('guestView');
+    $('guestName').textContent = '🔗 This link has expired'; $('guestLeft').textContent = '';
+    $('guestMsg').textContent = 'Ask the person who shared it for a new link.';
+  };
+  const cam = { cameraId: info.cameraId, name: info.name, persona: { icon: info.persona?.icon || '📷', name: '' }, paired: true, online: true,
+    settings: { rotation: info.rotation }, url: null, share: token, onExpired: expired };
+  const t = makeTile(cam);
+  t.li.classList.add('guest');
+  t.li.querySelector('b').textContent = info.name; t.li.querySelector('.avatar').textContent = cam.persona.icon;
+  t.li.querySelector('.l1').textContent = 'Shared with you'; t.li.querySelector('.l2').textContent = '';
+  t.li.querySelector('.big').textContent = cam.persona.icon;
+  $('guestTile').replaceChildren(t.li);
+  setRotation(t.live.video, info.rotation);
+  $('guestName').textContent = `${cam.persona.icon} ${info.name}`;
+  const tick = () => {
+    if (new Date(info.expiresAt) <= new Date()) return expired();
+    $('guestLeft').textContent = `Link works for ${fmtLeft(info.expiresAt)}`;
+  };
+  guest = { t, timer: setInterval(tick, 30000) }; tick();
+  t.live.render();
+}
+
+// ---------- 📍 Location: a pop-up map with a pin where the phone is ----------
+// The phone takes a fresh fix when asked ("locate") and sends it with its status. The map is OpenStreetMap
+// (free, no key); the position is never stored by vhmon.
+let mapFor = null; // { cameraId, asked, timer }
+function openMap(cam, send, info) {
+  clearTimeout(mapFor?.timer);
+  mapFor = { cameraId: cam.cameraId, asked: Date.now(), send };
+  $('mapTitle').textContent = `📍 ${cam.name}`;
+  $('mapFrame').hidden = true; $('mapFrame').removeAttribute('src'); $('mapGoogle').hidden = true;
+  $('mapWait').hidden = false; $('mapWait').textContent = 'Asking the phone where it is…'; $('mapInfo').textContent = '';
+  if (info?.location) showMap(info.location, true);
+  send('locate');
+  // No fix after 30 s: say why it might be.
+  mapFor.timer = setTimeout(() => {
+    if (!mapFor || mapFor.cameraId !== cam.cameraId || !$('mapFrame').hidden) return;
+    $('mapWait').textContent = 'The phone didn\'t send a location. On the phone, allow Location for vhmon (setup screen) and turn on Location in quick settings.';
+  }, 30000);
+  if (!$('mapDlg').open) $('mapDlg').showModal();
+}
+function mapInfoArrived(cameraId, info) {
+  if (!mapFor || mapFor.cameraId !== cameraId || !$('mapDlg').open || !info?.location) return;
+  showMap(info.location, false);
+}
+function showMap(loc, old) {
+  const lat = Number(loc.lat), lng = Number(loc.lng), acc = Math.max(0, Number(loc.accuracyM) | 0), age = Number(loc.ageMin) | 0;
+  if (!Number.isFinite(lat) || !Number.isFinite(lng) || Math.abs(lat) > 90 || Math.abs(lng) > 180) return;
+  // Zoom to fit the accuracy: ~300 m across for a good fix, wider for a rough one.
+  const half = Math.min(0.2, Math.max(0.0015, (acc * 3) / 111000));
+  const bbox = [lng - half / Math.cos(lat * Math.PI / 180), lat - half, lng + half / Math.cos(lat * Math.PI / 180), lat + half].map((n) => n.toFixed(5)).join(',');
+  const src = `https://www.openstreetmap.org/export/embed.html?bbox=${bbox}&layer=mapnik&marker=${lat},${lng}`;
+  if ($('mapFrame').getAttribute('src') !== src) $('mapFrame').src = src;
+  $('mapFrame').hidden = false; $('mapWait').hidden = true;
+  Object.assign($('mapGoogle'), { hidden: false, href: `https://www.google.com/maps?q=${lat},${lng}` });
+  const when = loc.at ? new Date(Number(loc.at)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : null;
+  $('mapInfo').textContent = `${lat.toFixed(5)}, ${lng.toFixed(5)} · ±${acc} m · ${age < 1 ? 'just now' : `${age} min ago`}${when ? ` (${when})` : ''}`
+    + (old ? ' · getting a fresh fix…' : '');
+}
+$('mapClose').onclick = () => $('mapDlg').close();
+$('mapDlg').addEventListener('close', () => { clearTimeout(mapFor?.timer); mapFor = null; $('mapFrame').removeAttribute('src'); });
+$('mapDlg').addEventListener('click', (e) => { if (e.target === $('mapDlg')) $('mapDlg').close(); }); // click outside
+$('mapRefresh').onclick = () => {
+  if (!mapFor) return;
+  $('mapInfo').textContent = $('mapInfo').textContent.replace(/ · getting a fresh fix…$/, '') + ' · getting a fresh fix…';
+  mapFor.send('locate');
+};
+$('locBtn').onclick = () => { if (!current) return; $('gearMenu').hidden = true; openMap(current, command, phoneInfo); };
 
 // ---------- Alerts ----------
 let alerts = [];

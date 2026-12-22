@@ -19,8 +19,9 @@
       <a href="/signup" class="btn small-btn">Create account</a>
     </nav>
     <nav id="acct" hidden>
-      <a id="navHome" class="ghost-link">My devices</a>
-      <a href="/account" id="acctHandle" class="ghost-link muted"></a>
+      <a id="navHome" class="btn small-btn">Console</a>
+      <a href="/account" id="navProfile" class="ghost-link" title="Your profile"><img id="navAvatar" class="avatar-img" alt="" referrerpolicy="no-referrer" hidden>👤 <span id="acctHandle"></span></a>
+      <button id="navSignOut" class="ghost small-btn" type="button">Sign out</button>
     </nav>
   </header>
 
@@ -32,7 +33,8 @@
       <h2>Turn an old Android phone into a baby &amp; patient monitor</h2>
       <p class="lead">Put a spare phone in the room. Watch and listen live from anywhere, talk back, get alerts,
         and send spoken reminders — from any browser. No new hardware, no monthly camera bill.</p>
-      <div class="cta"><a href="/signup" class="btn">Create a free account</a><a href="/login" class="btn ghost">Sign in</a></div>
+      <div class="cta" id="ctaOut"><a href="/signup" class="btn">Create a free account</a><a href="/login" class="btn ghost">Sign in</a></div>
+      <div class="cta" id="ctaIn" hidden><a href="/" id="ctaConsole" class="btn">Open my console</a></div>
     </section>
 
     <section>
@@ -116,6 +118,61 @@
   </main>
 
   <!-- Alerts & alert settings of one device, as a pop-up over the devices page (the #alertsView section moves in here) -->
+  <dialog id="msgDlg" class="map-dlg msg-dlg" aria-labelledby="msgTitle">
+    <div class="map-head"><b id="msgTitle">⏰ Messages &amp; reminders</b><button id="msgClose" class="ghost dlg-x" aria-label="Close">✕</button></div>
+    <div class="msg-body">
+      <div class="alarms">
+        <h3>💬 One-time message, now</h3>
+        <form id="sayForm" class="controls wrap">
+          <input id="sayText" maxlength="200" required placeholder="e.g. Dinner is ready, coming in 5 minutes">
+          <select id="sayLang" class="lang" title="Language the phone speaks"></select>
+          <button type="button" id="sayTranslate" class="ghost">🌐 Translate</button>
+          <button>Send</button>
+        </form>
+        <h3>⏰ Reminders <span class="muted small-inline" id="phoneTz">(phone's local time)</span></h3>
+        <ul id="alarmList"></ul>
+        <form id="alarmForm" class="controls wrap">
+          <input id="alarmLabel" maxlength="200" required placeholder="Message, e.g. Take vitamin D">
+          <input id="alarmTime" type="time" required>
+          <select id="alarmLang" class="lang" title="Language the phone speaks"></select>
+          <button type="button" id="alarmTranslate" class="ghost">🌐 Translate</button>
+          <select id="alarmMode"><option value="speak">🗣 Show + read aloud</option><option value="ring">🔔 Ring like an alarm</option></select>
+          <label class="inline check"><input id="alarmDaily" type="checkbox" checked> Every day</label>
+          <button>Add reminder</button>
+        </form>
+        <p id="alarmHint" class="muted small"></p>
+        <p id="langHint" class="muted small"></p>
+      </div>
+      <p id="msgNote" class="muted small" aria-live="polite"></p>
+    </div>
+  </dialog>
+  <dialog id="shareDlg" class="map-dlg msg-dlg" aria-labelledby="shareTitle">
+    <div class="map-head"><b id="shareTitle">🔗 Share</b><button id="shareClose" class="ghost dlg-x" aria-label="Close">✕</button></div>
+    <div class="msg-body">
+      <p class="muted small">Anyone with the link can <b>watch, listen and talk</b> on this device, and turn its camera on, without an account — until it expires or you revoke it. They can't change settings or see alerts, battery, location or reminders.</p>
+      <form id="shareForm" class="controls wrap">
+        <label class="inline">Works for <select id="shareHours">
+          <option value="1">1 hour</option><option value="6">6 hours</option><option value="24" selected>24 hours</option>
+          <option value="72">3 days</option><option value="168">7 days</option><option value="720">30 days</option></select></label>
+        <input id="shareLabel" maxlength="60" placeholder="Who is it for? (optional, e.g. Grandma)">
+        <button>Create link</button>
+      </form>
+      <div id="shareNew" class="share-new" hidden>
+        <input id="shareUrl" readonly aria-label="New share link"><button id="shareCopy" type="button">📋 Copy</button>
+      </div>
+      <p id="shareNote" class="muted small" aria-live="polite"></p>
+      <h3>Active links</h3>
+      <ul id="shareList" class="share-list"></ul>
+    </div>
+  </dialog>
+  <dialog id="mapDlg" class="map-dlg" aria-labelledby="mapTitle">
+    <div class="map-head"><b id="mapTitle">📍 Location</b><button id="mapClose" class="ghost dlg-x" aria-label="Close">✕</button></div>
+    <div class="map-box"><iframe id="mapFrame" title="Map with the phone's location" loading="lazy" referrerpolicy="no-referrer" hidden></iframe>
+      <p id="mapWait" class="map-wait">Asking the phone where it is…</p></div>
+    <div class="map-foot"><span id="mapInfo" class="muted small"></span>
+      <span class="grow"></span><button id="mapRefresh" class="ghost small-btn">↻ Locate again</button>
+      <a id="mapGoogle" class="small-btn ghost-link" target="_blank" rel="noopener" hidden>Open in Google Maps ↗</a></div>
+  </dialog>
   <dialog id="alertsDlg" class="alerts-dlg"><button id="alertsDlgClose" class="ghost dlg-x" aria-label="Close">✕</button></dialog>
 
   <!-- Per-device ⋮ menu -->
@@ -124,6 +181,7 @@
     <a data-act="policy" role="menuitem">🚨 Alerts &amp; settings</a>
     <a data-act="edit" role="menuitem">✏️ Edit name, persona, link</a>
     <a data-act="pair" role="menuitem">🔗 Pair a new phone</a>
+    <a data-act="share" role="menuitem">🔗 Share a time-limited link</a>
     <a data-act="copy" role="menuitem">📋 Copy link</a>
     <a data-act="delete" role="menuitem" class="danger-text">🗑 Delete device</a>
   </div>
@@ -131,15 +189,26 @@
   <!-- Account settings -->
   <main id="accountView" hidden>
     <div class="card narrow">
-      <h2>Account</h2>
+      <div class="row profile-head"><img id="acAvatar" class="avatar-img big" alt="" referrerpolicy="no-referrer" hidden><h2>Profile</h2></div>
       <dl class="facts">
+        <dt>Name</dt><dd id="acName"></dd>
         <dt>Email</dt><dd id="acEmail"></dd>
+        <dt>Signed in with</dt><dd id="acProvider"></dd>
+        <dt>Member since</dt><dd id="acSince"></dd>
         <dt>Handle</dt><dd id="acHandle"></dd>
         <dt>Home page</dt><dd><a id="acHome"></a> <button id="acCopy" class="ghost small-btn">Copy</button></dd>
         <dt>Devices</dt><dd id="acDevices"></dd>
       </dl>
-      <p class="muted small-inline">Alerts on this phone or browser: turn them on from <a id="acHome2">My devices</a>.</p>
+      <p class="muted small-inline">Alerts on this phone or browser: turn them on from <a id="acHome2">your console</a>.</p>
       <div class="row"><button id="signOutBtn" class="ghost">Sign out</button></div>
+    </div>
+    <div class="card narrow">
+      <h3>Need help?</h3>
+      <p class="muted">Our team answers on WhatsApp and email.</p>
+      <div class="row support-links">
+        <a class="btn" href="https://wa.me/917259255869?text=Hi%20vhmon%20support%2C%20I%20need%20help%20with" target="_blank" rel="noopener">💬 WhatsApp +91 72592 55869</a>
+        <a class="btn ghost" href="mailto:vitacasahealthindia@gmail.com?subject=vhmon%20help">✉️ vitacasahealthindia@gmail.com</a>
+      </div>
     </div>
     <div class="card narrow danger-zone">
       <h3>Delete account</h3>
@@ -180,7 +249,7 @@
       <button id="alertBannerAck" class="small-btn">✓ Acknowledge</button>
     </div>
     <div class="topbar">
-      <a href="/" id="backHome" class="ghost-link">‹ My devices</a>
+      <a href="/" id="backHome" class="ghost-link">‹ Console</a>
       <span id="liveName"></span>
       <span id="liveState" class="pill">Connecting…</span>
     </div>
@@ -215,6 +284,9 @@
         <button id="torchBtn" role="menuitem">🔦 Back light</button>
         <button id="frontLightBtn" role="menuitem">💡 Front light</button>
         <label class="gear-row">🎞 Quality <select id="quality"><option value="480p">480p (less data)</option><option value="720p">720p</option></select></label>
+        <button id="msgBtn" role="menuitem" title="Send a message now or schedule reminders">⏰ Messages &amp; reminders</button>
+        <button id="shareBtn" role="menuitem" title="A link anyone can open without an account, until it expires">🔗 Share link</button>
+        <button id="locBtn" role="menuitem" title="Show where the phone is on a map">📍 Location</button>
         <button id="ringBtn" role="menuitem" title="Ring the phone loudly (up to 60 s)">🔔 Ring</button>
         <button id="vibrateBtn" role="menuitem" title="Vibrate the phone once">📳 Vibrate</button>
         <button id="camOffBtn" role="menuitem">⏹ Stop camera</button>
@@ -224,28 +296,6 @@
     <div id="remote" class="remote" hidden>
       <div class="controls wrap">
         <label class="inline">🔊 Phone speaker <input id="volume" type="range" min="0" max="100" step="10"></label>
-      </div>
-      <div class="alarms">
-        <h3>💬 Message the phone now</h3>
-        <form id="sayForm" class="controls wrap">
-          <input id="sayText" maxlength="200" required placeholder="e.g. Dinner is ready, coming in 5 minutes">
-          <select id="sayLang" class="lang" title="Language the phone speaks"></select>
-          <button type="button" id="sayTranslate" class="ghost">🌐 Translate</button>
-          <button>Send</button>
-        </form>
-        <h3>⏰ Reminders <span class="muted small-inline" id="phoneTz">(phone's local time)</span></h3>
-        <ul id="alarmList"></ul>
-        <form id="alarmForm" class="controls wrap">
-          <input id="alarmLabel" maxlength="200" required placeholder="Message, e.g. Take vitamin D">
-          <input id="alarmTime" type="time" required>
-          <select id="alarmLang" class="lang" title="Language the phone speaks"></select>
-          <button type="button" id="alarmTranslate" class="ghost">🌐 Translate</button>
-          <select id="alarmMode"><option value="speak">🗣 Show + read aloud</option><option value="ring">🔔 Ring like an alarm</option></select>
-          <label class="inline check"><input id="alarmDaily" type="checkbox" checked> Every day</label>
-          <button>Add reminder</button>
-        </form>
-        <p id="alarmHint" class="muted small"></p>
-        <p id="langHint" class="muted small"></p>
       </div>
       <p id="remoteMsg" class="muted small"></p>
     </div>
@@ -315,10 +365,22 @@
 
   </section>
 
+  <section id="guestView" class="guest" hidden>
+    <div class="topbar"><span id="guestName"></span><span id="guestLeft" class="pill"></span></div>
+    <ul id="guestTile" class="tiles guest-grid"></ul>
+    <p id="guestMsg" class="muted small"></p>
+    <p class="muted small">Shared with you through vhmon. You can watch, listen and talk (🗨). <a href="/">What is vhmon?</a></p>
+  </section>
   <section id="notFoundView" hidden>
     <div class="card narrow"><h2>Not found</h2><p class="muted">This device or page may have been deleted, or it belongs to another account.</p><a href="/">Go to my devices</a></div>
   </section>
 
+  <footer class="site-foot">
+    <span>Need help? </span>
+    <a href="https://wa.me/917259255869?text=Hi%20vhmon%20support%2C%20I%20need%20help%20with" target="_blank" rel="noopener">💬 WhatsApp +91 72592 55869</a>
+    <span aria-hidden="true">·</span>
+    <a href="mailto:vitacasahealthindia@gmail.com?subject=vhmon%20help">✉️ vitacasahealthindia@gmail.com</a>
+  </footer>
   <script src="/vendor/supabase.js"></script>
   <script src="/app.js"></script>
 </body>

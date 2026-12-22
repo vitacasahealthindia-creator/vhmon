@@ -27,12 +27,18 @@ v1 turns that phone into a camera that the caregiver can watch live, from anywhe
 - Nothing is kept on the server. Closing the tab stops the recording (the UI warns about this).
 
 ### Web app structure (SaaS, decided 2026-12-21)
-- `/` public home page (what vhmon does, use cases, how it works, privacy) with Sign in / Create account.
+- `/` public home page (what vhmon does, use cases, how it works, privacy) with Sign in / Create account — also when
+  signed in (then the header shows **Console** · 👤 Profile · Sign out). The **console** is `/<handle>` (the devices grid);
+  `/account` is the **Profile** (name, email, sign-in method, member since; Google name/photo come from the sign-in, nothing
+  extra is stored). Every page has a support footer: WhatsApp +91 72592 55869 and vitacasahealthindia@gmail.com.
+- `/s/<link>`: a **share link** for one device, made from ⚙ or ⋮ (1 h … 30 days, optional label, revocable). No account
+  needed: watch, listen, two-way talk, turn the camera on — nothing else (no stop, settings, alerts, battery, location,
+  reminders). Only a hash is stored; guests are cut off at expiry or revoke.
 - `/login`, `/signup`; any number of users. `/<handle>` is each user's bookmarkable home: their devices as a
   YouTube-style grid (16:9 tile, status chip, battery, ⋮ menu per device: watch, alerts & settings, edit, pair a new
   phone, copy link, delete). Tiles play live (muted) by themselves when the device is watching or its camera is
   on; ▶ on a tile turns the camera on and plays it in place; each tile has Front/Back camera, 🔦 back light and 💡 front light
-  (front LED, or the phone's screen as a white light; both lights can be on together), ⏹ stop and ⟳ rotate (90° steps; all buttons sit in one line under the video so nothing covers the picture — ⏹/▶, ● record (one click, saved to the viewer's device), two-way talk, ⟳, sound, ⛶ and ⚙; switch camera, 🔍 zoom, lights, quality, ring, vibrate sit under ⚙; one click on the video stops/resumes, a double click toggles full screen, the device name opens its page; rotation is
+  (front LED, or the phone's screen as a white light; both lights can be on together), ⏹ stop and ⟳ rotate (90° steps; all buttons sit in one line under the video so nothing covers the picture — ⏹/▶, ● record (one click, saved to the viewer's device), two-way talk, ⟳, sound, ⛶ and ⚙; switch camera, 🔍 zoom, lights, quality, 🔗 share link, ⏰ messages & reminders (pop-up), 📍 location (pop-up OpenStreetMap with a pin; the phone takes a fresh fix when asked, nothing stored), ring, vibrate sit under ⚙; one click on the video stops/resumes, a double click toggles full screen, the device name opens its page; rotation is
   saved per device, so a phone can be mounted any way round). Choices stick: the phone remembers camera side, zoom (per side), quality,
   lights and on/off across app restarts and reboots (a camera stopped from the web stays stopped; one that was on comes back on);
   rotation is saved in the account and the video size in the browser, so refreshes keep everything. `/<handle>/<device>` is the device page (live);
@@ -40,7 +46,8 @@ v1 turns that phone into a camera that the caregiver can watch live, from anywhe
   sign out and **delete account** (all data). A bookmarked private link signs in first, then returns to it.
 
 ### Accounts, camera URLs, personas
-- Sign-up is web-only: email + password, or Google. Each user picks a unique **handle** (e.g. `pankaj`).
+- Sign-up is web-only: email + password, or Google. The **handle** comes from the email automatically (`pankaj.gupta@…` →
+  `pankaj-gupta`; taken or reserved → `pankaj-gupta2`); there is no "pick a handle" step.
 - Each camera has a **slug** (e.g. `babys-room`), so its URL is `/<handle>/<slug>`. The slug is set when
   the camera is added and changes only if the owner edits it. Renaming the camera doesn't change the link.
   A link always requires sign-in as the owner (or, later, an invited caregiver).

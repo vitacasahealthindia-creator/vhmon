@@ -243,3 +243,32 @@ dialog.alerts-dlg { width:min(96vw, 920px); max-height:90vh; overflow:auto; padd
 .viewer { margin-bottom:.75rem; }
 .viewer:fullscreen .grip, .viewer:-webkit-full-screen .grip { display:none; }
 .tile .meta .info { cursor:pointer; } .tile .meta .info:hover b { text-decoration:underline; }
+
+/* 📍 Location pop-up */
+dialog.map-dlg { width:min(96vw, 760px); padding:0; border:0; border-radius:.9rem; background:var(--card); color:var(--fg); overflow:hidden; }
+dialog.map-dlg::backdrop { background:#000a; }
+.map-head, .map-foot { display:flex; align-items:center; gap:.6rem; padding:.6rem .9rem; }
+.map-head .dlg-x { position:static; float:none; margin:0 0 0 auto; }
+.map-foot { flex-wrap:wrap; } .map-foot .grow { flex:1; }
+.map-box { position:relative; height:min(65vh, 480px); background:#0b1219; }
+.map-box iframe { width:100%; height:100%; border:0; display:block; }
+.map-wait { position:absolute; inset:0; display:flex; align-items:center; justify-content:center; text-align:center; padding:1.5rem; margin:0; color:var(--muted, #9ab); }
+.map-wait[hidden], .map-box iframe[hidden] { display:none; }
+dialog.msg-dlg { width:min(96vw, 720px); max-height:90vh; overflow:auto; }
+.msg-body { padding:0 1rem 1rem; } .msg-body h3 { margin:.6rem 0 .4rem; }
+/* Share links */
+.share-new { display:flex; gap:.5rem; margin:.5rem 0; } .share-new input { flex:1; font-family:ui-monospace, monospace; font-size:.85rem; }
+.share-list { list-style:none; padding:0; margin:0; } .share-list li { display:flex; align-items:center; gap:.5rem; padding:.4rem 0; border-top:1px solid #ffffff14; }
+.share-list .grow { flex:1; }
+/* Guest page: one shared device, bigger */
+.guest-grid { grid-template-columns:minmax(0, 960px); justify-content:center; }
+.tile.guest .dots, .tile.guest .alert-badge, .tile.guest [data-c=gear], .tile.guest [data-c=rec], .tile.guest [data-c=rotate], .tile.guest .gear-pop { display:none !important; }
+.tile.guest .meta .info { cursor:default; }
+/* Header: Console · Profile · Sign out; footer: support */
+.avatar-img { width:1.5rem; height:1.5rem; border-radius:50%; vertical-align:middle; margin-right:.3rem; object-fit:cover; }
+.avatar-img.big { width:3rem; height:3rem; } .profile-head { align-items:center; gap:.75rem; }
+#navProfile img:not([hidden]) + * { display:none; }
+.site-foot { display:flex; flex-wrap:wrap; justify-content:center; gap:.4rem .6rem; padding:1.5rem 1rem 2rem; color:var(--muted, #9ab); font-size:.9rem; border-top:1px solid #ffffff14; margin-top:2rem; }
+.site-foot a { color:inherit; }
+.support-links { flex-wrap:wrap; gap:.5rem; }
+@media (max-width:560px) { #acctHandle { display:none; } header nav { gap:.4rem; } }

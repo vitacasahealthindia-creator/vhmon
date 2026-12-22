@@ -65,7 +65,9 @@ API (browser sends `Authorization: Bearer <Supabase access token>`):
 | Call | Does |
 |---|---|
 | `GET /api/config` | Supabase URL + publishable key + personas (public) |
-| `GET /api/me` · `PUT /api/me/handle {handle}` | account; handle is set once |
+| `GET /api/me` · `PUT /api/me/handle {handle}` | account; the first `GET` sets the handle from the email (suffix 2, 3… if taken); set once |
+| `GET/POST /api/cameras/:id/shares {hours: 1·6·24·72·168·720, label}` · `DELETE …/shares/:shareId` | share links (secret shown once as `/s/<token>`; only its hash is stored, table `share_links`) |
+| `GET /api/share/:token` (no auth) | a guest's view of a live link: camera name, icon, rotation, expiry. Guests then use `/ws` with `{type:'auth', share}` and `/api/ice` with `x-share`; they may only send `camera: true` and get a trimmed state (no info, alerts, reminders) |
 | `GET /api/cameras` · `POST /api/cameras {name, slug?, persona:{type,name}}` | list (with `online`, `streaming`, `phone:{battery, charging, tempC, network, at}`) / add (returns a `pairCode`) |
 | `GET /api/cameras/by-path/:handle/:slug` · `GET/PATCH/DELETE /api/cameras/:id` | one camera (PATCH: name, slug, persona, rotation 0/90/180/270) |
 | `POST /api/cameras/:id/pair-code` | new code to pair or re-pair a phone |
@@ -105,7 +107,7 @@ closed with 4401).
   `camera-status` carry the last one (`null` = an older phone: treat online as streaming). The phone's
   `fullControl` is written to the account.
 - viewer → server: `{type:'command', name, value}` with `camera` true/false, `flip`, `torch` true/false, `ring`
-  true/false, `vibrate`, `volume` 0–100, `quality` '480p'/'720p', `zoom` 1–20 (the phone caps it to its camera, max 8×), `say` {text}, `alarm-add`
+  true/false, `vibrate`, `locate` (fresh GPS/network fix, sent back in the next `camera-info`), `volume` 0–100, `quality` '480p'/'720p', `zoom` 1–20 (the phone caps it to its camera, max 8×), `say` {text}, `alarm-add`
   {time:'HH:MM' (phone's local time), label: message ≤200, daily, mode:'speak'|'ring', lang}, `alarm-remove` id.
   The phone keeps facing, zoom (per side), quality, lights, camera on/off and a watch pause in SharedPreferences `vhmon-view`,
   so they survive app restarts; a watch pause ends only when a *changed* policy arrives (reconnects resend the same one).
