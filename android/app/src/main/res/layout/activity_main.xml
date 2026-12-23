@@ -39,7 +39,9 @@
 
         <TextView style="@style/Title" android:text="Pair with your account" />
         <TextView style="@style/Muted"
-            android:text="On the web app, tap + Add camera, then type the 6-digit code here." />
+            android:text="New device: on the web, tap + Add device, then type the 6-digit code here." />
+        <TextView style="@style/Muted"
+            android:text="Reinstalled vhmon, or replacing a phone? On the web, open that device's ⋮ menu → 📲 Re-pair phone. Its name, link, alerts, share links and reminders all stay." />
         <TextView style="@style/Muted" android:textSize="13sp"
             android:text="After pairing, the account owner can watch this camera and control this phone from the web: turn the camera on and off, flashlight, ring, vibrate, volume and quality. This phone always shows a notification while the camera is on; it stays silent so it won't wake anyone." />
 

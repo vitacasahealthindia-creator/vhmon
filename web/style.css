@@ -299,3 +299,4 @@ dialog.msg-dlg { width:min(96vw, 720px); max-height:90vh; overflow:auto; }
 .mon-ws div { margin:.2rem 0; } .mono { font-family:ui-monospace, monospace; }
 .pill.warnpill { background:#ffd54a; color:#000; }
 .monitor h3 { margin-top:1.4rem; }
+.offline-hint { margin:.75rem 0; padding:.7rem .9rem; } .offline-hint button { margin-left:.3rem; }

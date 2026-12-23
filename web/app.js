@@ -39,7 +39,7 @@ async function boot() {
 function go(path) { if (location.pathname !== path) history.pushState(null, '', path); route(); }
 document.addEventListener('click', (e) => {
   const a = e.target.closest('a[href^="/"]');
-  if (a && !e.metaKey && !e.ctrlKey) { e.preventDefault(); go(a.getAttribute('href')); }
+  if (a && !e.metaKey && !e.ctrlKey && a.getAttribute('href') !== '/privacy') { e.preventDefault(); go(a.getAttribute('href')); } // /privacy is its own page
 });
 
 let routing = Promise.resolve();
@@ -51,6 +51,7 @@ const bannedMsg = (m) => (/banned/i.test(m || '') ? 'This account is paused or b
 async function doRoute() {
   closeLive(); closeAlertsPage(); hideMenu(); closeGuest(); closeMonitor();
   const path = location.pathname.replace(/\/+$/, '') || '/';
+  if (path === '/privacy') { location.replace('/privacy'); return; } // plain page served by the server
   const sm = path.match(/^\/s\/([A-Za-z0-9_-]{32})$/);
   if (sm) { renderNav(); return openGuest(sm[1]); } // share link: no account needed
   const session = (await sb.auth.getSession()).data.session;
@@ -464,7 +465,7 @@ $('devMenu').onclick = async (e) => {
   else if (act === 'policy') go(`${c.url}/alerts`);
   else if (act === 'edit') openCamDialog(c);
   else if (act === 'pair') {
-    try { const r = await api(`/api/cameras/${c.cameraId}/pair-code`, { method: 'POST' }); showPairCode(c.cameraId, r.pairCode); }
+    try { const r = await api(`/api/cameras/${c.cameraId}/pair-code`, { method: 'POST' }); showPairCode(c.cameraId, r.pairCode, c.paired); }
     catch (err) { alert(err.message); }
   } else if (act === 'share') openShare(c);
   else if (act === 'copy') {
@@ -580,8 +581,11 @@ $('camSaveBtn').onclick = async (e) => {
   $('camSaveBtn').disabled = false;
 };
 
-function showPairCode(cameraId, code) {
+function showPairCode(cameraId, code, repair = false) {
   $('camForm').hidden = true; $('codeBox').hidden = false;
+  $('pairTitle').textContent = repair ? '📲 Re-pair the phone' : 'Pair the phone';
+  $('pairHow').innerHTML = repair ? 'On the phone, open <b>vhmon</b> (reinstall it from the Play Store if needed) and type this code on its pairing screen:' : 'On the old phone, open <b>vhmon</b> and type:';
+  $('pairKeeps').hidden = !repair;
   $('pairCode').textContent = code;
   $('pairStatus').textContent = 'Waiting for the phone… the code works for 10 minutes.';
   if (!$('camDlg').open) $('camDlg').showModal();
@@ -601,9 +605,9 @@ $('doneBtn').onclick = () => { clearInterval(pairPoll); $('camDlg').close(); };
 $('camDlg').onclose = () => clearInterval(pairPoll);
 
 $('editBtn').onclick = () => current && openCamDialog(current);
-$('repairBtn').onclick = async () => {
+$('repairBtn').onclick = $('offlineRepair').onclick = async () => {
   if (!current) return;
-  try { const r = await api(`/api/cameras/${current.cameraId}/pair-code`, { method: 'POST' }); showPairCode(current.cameraId, r.pairCode); }
+  try { const r = await api(`/api/cameras/${current.cameraId}/pair-code`, { method: 'POST' }); showPairCode(current.cameraId, r.pairCode, current.paired); }
   catch (err) { alert(err.message); }
 };
 $('deleteBtn').onclick = async () => {
@@ -792,6 +796,7 @@ function applyState() {
   else if (!streaming) { teardownPeer(); setState('Camera off'); }
   else if (!pc) startPeer();
   $('offPanel').hidden = !camOnline || streaming;
+  $('offlineHint').hidden = camOnline || !current.paired;
   // The line under the video: ⏹ while on, ▶ while off (remote control); record/talk/rotate/sound/full only while live.
   $('stageBar').hidden = !camOnline;
   $('stageStop').hidden = !remote;

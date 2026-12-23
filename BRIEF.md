@@ -31,6 +31,10 @@ v1 turns that phone into a camera that the caregiver can watch live, from anywhe
   signed in (then the header shows **Console** · 👤 Profile · Sign out). The **console** is `/<handle>` (the devices grid);
   `/account` is the **Profile** (name, email, sign-in method, member since; Google name/photo come from the sign-in, nothing
   extra is stored). Anyone can set or change a password there — Google users too, then email + password also works. Every page has a support footer: WhatsApp +91 72592 55869 and vitacasahealthindia@gmail.com.
+- `/privacy`: the privacy policy (plain page, no sign-in; the Play listing's privacy URL), linked from every footer.
+- **Re-pair** (app reinstalled or phone replaced): ⋮ → 📲 Re-pair phone, Manage → Re-pair, or the "phone is offline"
+  hint on the device page give a code; the same device keeps its name, link, persona, alert settings/history, rotation,
+  share links — and its **reminders**, which the account backs up (`settings.alarmsBackup`) and a fresh install restores once.
 - `/admin`: **superuser only** (`profiles.is_admin`, set in the database). All users with sign-up date, last sign-in,
   devices added / live now, each device's last connection; **pause** or **block** an account (both stop sign-in via a
   Supabase ban and cut open sessions, live views and share links; pause = temporary, block = long-term); per user

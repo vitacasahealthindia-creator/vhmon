@@ -492,7 +492,7 @@ class Streamer(private val ctx: Context, private var device: Device, private val
         .put("facing", if (back) "back" else "front").put("volume", actions.volume)
         .put("quality", quality).put("zoom", (camera?.zoom ?: savedZoom(back)).toDouble()).put("maxZoom", (camera?.maxZoom ?: view.getFloat("maxZoom", 1f)).toDouble()).put("startedBy", startedBy ?: JSONObject.NULL)
         .put("name", device.name).put("personaIcon", device.personaIcon).put("personaName", device.personaName)
-        .put("alarms", Alarms.toJson(ctx)).put("canAlarm", true).put("tz", java.util.TimeZone.getDefault().id)
+        .put("alarms", Alarms.toJson(ctx)).put("canAlarm", true).put("alarmsReady", alarmsReady()).put("tz", java.util.TimeZone.getDefault().id)
         .put("voices", org.json.JSONArray(announcer.voices))
         .put("hotStop", hotStop)
         .put("watching", watching).put("watchPaused", watchPaused && watcher.shouldWatch()).put("helpButton", watcher.helpButtonEnabled())
@@ -573,12 +573,30 @@ class Streamer(private val ctx: Context, private var device: Device, private val
     }
 
     /** Name, persona and settings from the account (sent on connect and after edits in the web app). */
+    /**
+     * After a reinstall (or on a replacement phone) the reminders come back from the account's copy — once per install.
+     * Until then the phone reports alarmsReady=false so the server doesn't overwrite its copy with an empty list.
+     */
+    private fun alarmsReady() = view.getBoolean("alarmsRestoreChecked", false) || Alarms.list(ctx).isNotEmpty()
+    private fun restoreAlarms(backup: org.json.JSONArray?) {
+        if (view.getBoolean("alarmsRestoreChecked", false)) return
+        if (Alarms.list(ctx).isEmpty() && backup != null) {
+            for (i in 0 until backup.length()) backup.optJSONObject(i)?.let { a ->
+                Alarms.add(ctx, a.optString("time"), a.optString("label"), a.optBoolean("daily"), a.optString("mode", "speak"), a.optString("lang").ifEmpty { null })
+            }
+            if (backup.length() > 0) Log.i(TAG, "restored ${backup.length()} reminders from the account")
+        }
+        view.edit().putBoolean("alarmsRestoreChecked", true).apply()
+        sendState()
+    }
+
     private fun onConfig(m: JSONObject) {
         val persona = m.optJSONObject("persona") ?: JSONObject()
         val settings = (m.optJSONObject("settings") ?: JSONObject()).toString()
         device = device.copy(name = m.optString("name", device.name), personaIcon = persona.optString("icon", device.personaIcon),
             personaName = persona.optString("name", device.personaName), settings = settings).also { it.save(ctx) }
         applySettings(settings)
+        restoreAlarms(m.optJSONObject("settings")?.optJSONArray("alarmsBackup"))
         m.optJSONObject("policy")?.let {
             watcher.setPolicy(it)
             // Saving a changed policy resumes watching; the same policy sent again on reconnect keeps a pause.

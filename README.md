@@ -114,7 +114,8 @@ closed with 4401).
   true/false, `vibrate`, `locate` (fresh GPS/network fix, sent back in the next `camera-info`), `volume` 0–100, `quality` '480p'/'720p', `zoom` 1–20 (the phone caps it to its camera, max 8×), `say` {text}, `alarm-add`
   {time:'HH:MM' (phone's local time), label: message ≤200, daily, mode:'speak'|'ring', lang}, `alarm-remove` id.
   The phone keeps facing, zoom (per side), quality, lights, camera on/off and a watch pause in SharedPreferences `vhmon-view`,
-  so they survive app restarts. `StartReceiver` starts vhmon again by itself after a reboot (`BOOT_COMPLETED`) and
+  so they survive app restarts. Reminders are also backed up in the account (`cameras.settings.alarmsBackup`, saved only
+  when the phone reports `alarmsReady`) and restored once by a fresh install after (re-)pairing. `StartReceiver` starts vhmon again by itself after a reboot (`BOOT_COMPLETED`) and
   after an app update (`MY_PACKAGE_REPLACED`); if Android refuses, a "tap to start" notification appears; a watch pause ends only when a *changed* policy arrives (reconnects resend the same one).
   `say` and `alarm-add` take `lang` (e.g. 'hi'): the voice the phone speaks in.
   `state` includes `alarms:[{id, time, label, daily, mode, lang, next}]`, `tz` (the phone's time zone) and

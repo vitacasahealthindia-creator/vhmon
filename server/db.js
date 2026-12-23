@@ -375,12 +375,20 @@ async function topClicks(days) {
   return [...sum].map(([button, n]) => ({ button, n })).sort((a, b) => b.n - a.n);
 }
 
+/** Keep a copy of the phone's reminders in the account, so a reinstalled/replaced phone gets them back. */
+async function saveAlarmsBackup(cameraId, alarms) {
+  const cam = await getCamera(cameraId, { fresh: true });
+  if (!cam) return;
+  must(await sb.from('cameras').update({ settings: { ...(cam.settings || {}), alarmsBackup: alarms } }).eq('id', cameraId));
+  forgetCamera(cameraId);
+}
+
 // Health checks for the monitoring page.
 async function pingDb() { must(await sb.from('app_settings').select('key').limit(1)); }
 async function pingAuth() { const { error } = await sb.auth.admin.listUsers({ page: 1, perPage: 1 }); if (error) throw error; }
 
 module.exports = {
-  pingDb, pingAuth,
+  pingDb, pingAuth, saveAlarmsBackup,
   getProfileCached, forgetProfile, getSetting, setSetting, touchCamera, adminUsers, adminUpdateUser, trackClicks, topClicks,
   createShare, listShares, revokeShare, shareFromToken, autoHandle,
   deleteAccount, setPolicy, addAlert, listAlerts, openAlertCounts, ackAlert,

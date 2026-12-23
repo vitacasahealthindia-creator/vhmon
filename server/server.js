@@ -460,6 +460,9 @@ app.get('/api/share/:token', route(async (req, res) => {
 }));
 app.get('/s/:token', (req, res, next) => (/^[A-Za-z0-9_-]{32}$/.test(req.params.token) ? res.set('Referrer-Policy', 'no-referrer').sendFile(path.join(WEB, 'index.html')) : next()));
 
+// Privacy policy: a plain page (no sign-in, no JavaScript) — also the Play Store listing's privacy URL.
+app.get('/privacy', (_req, res) => res.sendFile(path.join(WEB, 'privacy.html')));
+
 // App pages: /login, /signup, /account, /<handle> (a user's home) and /<handle>/<slug> (a device) are the web app.
 const appPage = (req, res, next) => (/^[a-z0-9][a-z0-9-]{2,29}$/i.test(req.params.handle) && !['api', 'ws', 'vendor', 'healthz'].includes(req.params.handle)
   ? res.sendFile(path.join(WEB, 'index.html')) : next());
@@ -564,6 +567,7 @@ const COMMANDS = {
   say: (v) => !!v && typeof v === 'object' && typeof v.text === 'string' && v.text.trim().length > 0 && v.text.length <= 200 && isLang(v.lang),
   'alarm-remove': (v) => typeof v === 'string' && /^[a-z0-9-]{1,40}$/i.test(v),
 };
+const alarmsKey = new Map(); // cameraId -> last reminders list seen (to save the backup only on change)
 const cameraState = new Map(); // cameraId -> last {streaming, torch, ...} reported by the phone
 // Latest phone status (battery, temp, network, location) — memory only, never written to the DB.
 const cameraInfo = new Map(); // cameraId -> { info, at }
@@ -650,6 +654,14 @@ async function onCamera(ws, cameraId) {
     else if (msg.type === 'state' && msg.state && typeof msg.state === 'object') {
       const state = pickState(msg.state);
       cameraState.set(cameraId, state);
+      // Back up the reminders (only when they change), for a reinstalled phone to restore.
+      const alarms = state.alarms.map(({ next, ...a }) => a), ak = JSON.stringify(alarms);
+      if (alarmsKey.get(cameraId) !== ak) {
+        const cam0 = await db.getCamera(cameraId).catch(() => null);
+        const saved = JSON.stringify(cam0?.settings?.alarmsBackup || []);
+        alarmsKey.set(cameraId, ak);
+        if (saved !== ak && state.canAlarm && state.alarmsReady) db.saveAlarmsBackup(cameraId, alarms).catch((e) => console.error('alarms backup:', e.message));
+      }
       for (const v of viewersOf(cameraId).values()) send(v, { type: 'camera-state', state: stateFor(v, state) });
       // The phone is the source of truth for consent: keep the account in step with its switch.
       const cam = await db.getCamera(cameraId).catch(() => null);
@@ -694,6 +706,7 @@ function pickState(s) {
       next: Number.isFinite(a.next) ? a.next : null,
     })) : [],
     canAlarm: s.canAlarm !== false,
+    alarmsReady: s.alarmsReady !== false, // false = a fresh install that hasn't restored its reminders yet
     tz: typeof s.tz === 'string' ? s.tz.slice(0, 64) : null,
     watching: b(s.watching), watchPaused: b(s.watchPaused), hotStop: b(s.hotStop), helpButton: b(s.helpButton),
     voices: Array.isArray(s.voices) ? s.voices.filter((l) => typeof l === 'string' && isLang(l)).slice(0, 30) : null,

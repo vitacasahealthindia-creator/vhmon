@@ -76,7 +76,7 @@
       <p class="muted">Video goes straight from the phone to you; we never store video, audio or pictures. Watching for
         noise and movement happens on the phone itself. The phone always shows when its camera is on — silently, so it
         never wakes anyone. vhmon is an assistive tool, not a medical device: it can miss events and is not a
-        substitute for care.</p>
+        substitute for care. <a href="/privacy">Read the privacy policy</a>.</p>
     </section>
 
     <section class="cta center"><a href="/signup" class="btn">Get started — it's free</a></section>
@@ -182,7 +182,7 @@
     <a data-act="watch" role="menuitem">▶ Watch</a>
     <a data-act="policy" role="menuitem">🚨 Alerts &amp; settings</a>
     <a data-act="edit" role="menuitem">✏️ Edit name, persona, link</a>
-    <a data-act="pair" role="menuitem">🔗 Pair a new phone</a>
+    <a data-act="pair" role="menuitem">📲 Re-pair phone (reinstalled or replaced)</a>
     <a data-act="share" role="menuitem">🔗 Share a time-limited link</a>
     <a data-act="copy" role="menuitem">📋 Copy link</a>
     <a data-act="delete" role="menuitem" class="danger-text">🗑 Delete device</a>
@@ -247,9 +247,10 @@
       <div class="row"><button value="cancel" formnovalidate class="ghost">Cancel</button><button id="camSaveBtn" value="ok">Get code</button></div>
     </form>
     <div id="codeBox" hidden>
-      <h2>Pair the phone</h2>
-      <p>On the old phone, open <b>vhmon</b> and type:</p>
+      <h2 id="pairTitle">Pair the phone</h2>
+      <p id="pairHow">On the old phone, open <b>vhmon</b> and type:</p>
       <p id="pairCode" class="code"></p>
+      <p class="muted small" id="pairKeeps" hidden>Re-pairing keeps this device's name, link, alert settings and history, share links and reminders. The previous phone (if any) is disconnected.</p>
       <p class="muted" id="pairStatus">Waiting for the phone… the code works for 10 minutes.</p>
       <div class="row"><button id="doneBtn" class="ghost">Close</button></div>
     </div>
@@ -306,6 +307,8 @@
       </div>
     </div>
     </div>
+    <p id="offlineHint" class="card offline-hint" hidden>📵 The phone is offline. Check it has power and Wi-Fi.
+      Reinstalled vhmon or replaced the phone? <button id="offlineRepair" class="small-btn">📲 Re-pair phone</button></p>
     <div id="remote" class="remote" hidden>
       <div class="controls wrap">
         <label class="inline">🔊 Phone speaker <input id="volume" type="range" min="0" max="100" step="10"></label>
@@ -329,7 +332,7 @@
       <summary>Manage camera</summary>
       <div class="controls">
         <button id="editBtn" class="ghost">Edit</button>
-        <button id="repairBtn" class="ghost">Pair a new phone</button>
+        <button id="repairBtn" class="ghost">📲 Re-pair phone</button>
         <button id="deleteBtn" class="ghost danger-text">Delete</button>
       </div>
       <p id="manageInfo" class="muted small"></p>
@@ -440,6 +443,8 @@
     <a href="https://wa.me/917259255869?text=Hi%20vhmon%20support%2C%20I%20need%20help%20with" target="_blank" rel="noopener">💬 WhatsApp +91 72592 55869</a>
     <span aria-hidden="true">·</span>
     <a href="mailto:vitacasahealthindia@gmail.com?subject=vhmon%20help">✉️ vitacasahealthindia@gmail.com</a>
+    <span aria-hidden="true">·</span>
+    <a href="/privacy">Privacy policy</a>
   </footer>
   <script src="/vendor/supabase.js"></script>
   <script src="/app.js"></script>

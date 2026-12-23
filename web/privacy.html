@@ -1,0 +1,135 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy policy · vhmon</title>
+  <meta name="description" content="How vhmon (Vita Casa Health) handles your data: what is stored, what is only passed through, and your rights.">
+  <link rel="stylesheet" href="/style.css">
+  <link rel="icon" href="/icon.svg">
+  <style>
+    .policy { max-width: 760px; margin: 0 auto; padding: 1rem 1.2rem 3rem; line-height: 1.6; }
+    .policy h2 { margin-top: 2rem; } .policy h3 { margin-top: 1.4rem; }
+    .policy table { width: 100%; border-collapse: collapse; font-size: .92rem; margin: .5rem 0 1rem; }
+    .policy th, .policy td { text-align: left; vertical-align: top; padding: .45rem .5rem; border-bottom: 1px solid #ffffff1a; }
+    .policy th { color: var(--muted, #9ab); font-weight: 600; }
+    .policy .note { padding: .8rem 1rem; border-radius: .7rem; background: #ffffff0d; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1><a href="/">vhmon</a></h1>
+    <nav><a href="/" class="ghost-link">Home</a></nav>
+  </header>
+  <main class="policy">
+    <h1>Privacy policy</h1>
+    <p class="muted">Last updated: 23 December 2026 · Applies to the vhmon website (vhmon.onrender.com) and the vhmon Android app (<code>in.vitacasahealth.vhmon</code>).</p>
+
+    <p class="note"><b>In short:</b> vhmon turns a spare Android phone into a camera you watch from your browser.
+      <b>Video and sound are never stored on our servers</b> — they go straight from the phone to you. Watching for noise and
+      movement happens on the phone itself. We keep only what is needed to run your account and devices, and you can delete
+      all of it at any time.</p>
+
+    <h2>1. Who we are</h2>
+    <p>vhmon is run by <b>Vita Casa Health</b>, India ("we", "us"). We decide how your personal data is used (we are the
+      "Data Fiduciary" under India's Digital Personal Data Protection Act, 2023).</p>
+    <p>Contact and grievances: <a href="mailto:vitacasahealthindia@gmail.com">vitacasahealthindia@gmail.com</a> ·
+      WhatsApp <a href="https://wa.me/917259255869">+91 72592 55869</a>. We reply within 7 days and resolve grievances within 30 days.</p>
+
+    <h2>2. What we store</h2>
+    <table>
+      <tr><th>Data</th><th>Why</th><th>Kept until</th></tr>
+      <tr><td><b>Account:</b> email address, password (stored only as a secure hash by our sign-in provider), your handle, sign-up and last sign-in times. If you sign in with Google: the name and profile photo Google shares.</td><td>To create your account, sign you in and show your profile.</td><td>You delete your account.</td></tr>
+      <tr><td><b>Your devices:</b> name, link, who is watched (e.g. "Baby", "Patient") and an optional first name, settings (picture rotation, speaker volume), watch and alert settings, a copy of the reminders you set, when the device was paired and last connected.</td><td>To run the devices you add, and to restore them if the app is reinstalled.</td><td>You delete the device or your account.</td></tr>
+      <tr><td><b>Alert history:</b> type of alert (e.g. loud noise, help button), its short message, time, and who acknowledged it.</td><td>To notify you and show past alerts.</td><td>You delete the device or your account.</td></tr>
+      <tr><td><b>Share links:</b> a one-way hash of the link (not the link itself), its label, and when it expires.</td><td>So a link you share works until it expires or you revoke it.</td><td>You delete the device or your account.</td></tr>
+      <tr><td><b>Alert subscriptions:</b> the technical address your browser or phone gives us for notifications.</td><td>To send you alerts when the page is closed.</td><td>You turn alerts off, or delete your account.</td></tr>
+      <tr><td><b>Paired phone:</b> a hash of the phone's secret token.</td><td>So only your phone can connect as your camera.</td><td>You re-pair or delete the device.</td></tr>
+    </table>
+
+    <h2>3. What we pass through but do not store</h2>
+    <ul>
+      <li><b>Live video and sound</b> travel directly between the camera phone and the viewer's browser, encrypted end to end
+        (WebRTC, DTLS-SRTP). When a direct connection is impossible, an encrypted relay (Cloudflare) forwards the stream without
+        being able to see or keep it. We never record or store video, audio or pictures.</li>
+      <li><b>Recordings</b> you make with ● Record are saved only on your own device.</li>
+      <li><b>Phone status</b> — battery, temperature, network type, memory, app version and, only if you allowed Location on the
+        phone, its location — is sent live to the account owner while the phone is online. It is held in our server's memory
+        only and is never written to our database.</li>
+      <li><b>On-device watching:</b> noise and movement are analysed on the phone; only the alert itself (type, message, time) is sent.</li>
+      <li><b>Messages you send to the phone</b> to be shown and read aloud are delivered live and not stored by us (reminders are, see above).</li>
+    </ul>
+
+    <h2>4. Share links and guests</h2>
+    <p>If you create a share link, anyone who has it can watch, listen and talk on that one device until it expires or you revoke
+      it, without an account. Guests do not see battery, location, alerts, reminders or settings, and we do not collect personal
+      data about guests beyond what any web request involves (see "Technical data").</p>
+
+    <h2>5. Technical data and usage counts</h2>
+    <ul>
+      <li><b>Service health:</b> to keep vhmon working, our server keeps, in memory only, recent errors (for example a failed
+        live connection) together with the affected account, and performance numbers. This resets whenever the server restarts.
+        Our hosting provider keeps standard server logs (such as IP addresses and request times) for a short period for security.</li>
+      <li><b>Button counts:</b> we count how often each button is used, per day, <b>without</b> recording who clicked, which device, or any page content.</li>
+      <li>We do not use advertising, tracking cookies, or sell or rent your data. The website stores small settings in your
+        browser (sign-in session, video size, chosen language).</li>
+    </ul>
+
+    <h2>6. Permissions the Android app asks for</h2>
+    <table>
+      <tr><th>Permission</th><th>Used for</th></tr>
+      <tr><td>Camera, microphone</td><td>Streaming live video and sound to your account, and on-device noise/movement watching. Only while the camera is on; the phone always shows a notification then.</td></tr>
+      <tr><td>Notifications</td><td>The always-visible notification that vhmon is ready or streaming, so people nearby know.</td></tr>
+      <tr><td>Location (optional)</td><td>Showing the account owner where the phone is, on request. Not stored.</td></tr>
+      <tr><td>Do Not Disturb access (optional)</td><td>So "Ring" from the web is heard even on silent.</td></tr>
+      <tr><td>Alarms &amp; reminders, full-screen alerts</td><td>Showing reminders at the exact time, over the lock screen.</td></tr>
+      <tr><td>Run in background, start at boot, ignore battery optimisation</td><td>Staying connected around the clock, and coming back after a restart or update.</td></tr>
+      <tr><td>Device administrator (optional)</td><td>Only to turn the screen off after a message or reminder. It cannot read data, wipe the phone or change passwords.</td></tr>
+    </table>
+
+    <h2>7. Who processes data for us</h2>
+    <ul>
+      <li><b>Supabase</b> — database and sign-in.</li>
+      <li><b>Render</b> — hosting of the website and server (Singapore).</li>
+      <li><b>Cloudflare</b> — encrypted relay for live video when a direct connection is not possible.</li>
+      <li><b>Google</b> — only if you choose "Sign in with Google".</li>
+      <li>Your browser's or phone's <b>push service</b> (for example Google, Mozilla or Apple) — to deliver alerts.</li>
+    </ul>
+    <p>They process data only to provide their service to us. Some of them may process data outside India; we use providers that protect it with appropriate safeguards.</p>
+
+    <h2>8. People who are watched</h2>
+    <p>vhmon is meant for caring for a baby, a patient, an elder or a pet in your own home. You must have the right to place the
+      camera there and must tell adults in the room, or get their consent (or their guardian's). The camera phone always shows
+      a notification while video is on, and its app icon is never hidden. vhmon is an assistive tool, not a medical device, and
+      can miss events.</p>
+
+    <h2>9. Children</h2>
+    <p>Accounts are for adults (18+). vhmon is not directed at children, and we do not knowingly create accounts for them. A
+      baby or child may appear on video that a parent or guardian watches; that video is not stored by us.</p>
+
+    <h2>10. Security</h2>
+    <p>All connections use encryption (HTTPS/TLS, and DTLS-SRTP for live video). Passwords, device tokens and share links are
+      stored only as hashes. Our database is not reachable from browsers, and only our server can read it.</p>
+
+    <h2>11. Your rights</h2>
+    <p>You can see and correct your data in the app at any time, and you have the right to access, correction, completion and
+      erasure, to withdraw consent, to have a grievance addressed, and to nominate someone to exercise these rights for you.</p>
+    <ul>
+      <li><b>Delete everything:</b> sign in → 👤 Profile → <i>Delete account</i>. This deletes your account, devices, alert
+        history, reminders' copies and share links immediately, and disconnects paired phones.</li>
+      <li><b>Delete one device:</b> on the device page, <i>Manage camera → Delete</i>.</li>
+      <li>Or write to us at <a href="mailto:vitacasahealthindia@gmail.com">vitacasahealthindia@gmail.com</a>.</li>
+    </ul>
+    <p>If you are not satisfied with our response, you may complain to the Data Protection Board of India.</p>
+
+    <h2>12. Changes</h2>
+    <p>If we change this policy, we will update the date above and, for important changes, tell you in the app or by email.</p>
+  </main>
+  <footer class="site-foot">
+    <span>Need help? </span>
+    <a href="https://wa.me/917259255869?text=Hi%20vhmon%20support%2C%20I%20need%20help%20with" target="_blank" rel="noopener">💬 WhatsApp +91 72592 55869</a>
+    <span aria-hidden="true">·</span>
+    <a href="mailto:vitacasahealthindia@gmail.com?subject=vhmon%20help">✉️ vitacasahealthindia@gmail.com</a>
+  </footer>
+</body>
+</html>
